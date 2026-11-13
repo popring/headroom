@@ -129,9 +129,13 @@ struct Account {
         return age > Account.staleAfter
     }
 
-    /// The account's tightest window — drives the menu bar icon.
+    /// The account's tightest window — drives the menu bar title and quota alerts.
+    /// Per-model windows (7d Fable…) only block that one model, so a maxed one would pin
+    /// the title at 100% while the account still works; they count only when nothing
+    /// else exists. The menu still lists them, in red when full.
     var tightestWindow: LimitWindow? {
-        windows.max { $0.percent < $1.percent }
+        let blocking = windows.filter { $0.kind != "weekly_scoped" }
+        return (blocking.isEmpty ? windows : blocking).max { $0.percent < $1.percent }
     }
 }
 
