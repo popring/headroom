@@ -151,10 +151,8 @@ enum CswapAuto {
     /// cswap reads its settings only at startup.
     static func setThreshold(_ value: Int) throws {
         guard value != threshold else { return }
-        guard CLI.run(["cswap", "config", "set", "autoswitch.threshold", "\(value)"], timeout: 15) else {
-            throw NSError(domain: "Headroom", code: 1, userInfo: [NSLocalizedDescriptionKey: L(
-                "cswap 配置没写进去，在终端跑 cswap config 看原因",
-                "cswap rejected the setting; run cswap config in a terminal to see why")])
+        if let why = CLI.failure(["cswap", "config", "set", "autoswitch.threshold", "\(value)"], timeout: 15) {
+            throw NSError(domain: "Headroom", code: 1, userInfo: [NSLocalizedDescriptionKey: why])
         }
         if isRunning { stop(); start() }
     }

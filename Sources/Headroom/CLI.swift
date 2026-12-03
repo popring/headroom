@@ -15,15 +15,57 @@ enum CLI {
     static func run(_ arguments: [String],
                     env overrides: [String: String?] = [:],
                     timeout: TimeInterval) -> Bool {
-        let proc = process(arguments, env: overrides)
-        do { try proc.run() } catch { return false }
+        if case .exited(0) = wait(process(arguments, env: overrides), timeout: timeout) { return true }
+        return false
+    }
 
+    /// For actions the user clicked: nil on success, otherwise why it failed — the
+    /// child's own last lines, or that it timed out / couldn't start — ready to show
+    /// in an alert instead of a bare "it failed".
+    static func failure(_ arguments: [String], timeout: TimeInterval) -> String? {
+        let fm = FileManager.default
+        // A file, not a Pipe: nothing drains a pipe while we wait, so a chatty child would block.
+        let log = fm.temporaryDirectory.appendingPathComponent("headroom-\(UUID().uuidString).log")
+        fm.createFile(atPath: log.path, contents: nil)
+        defer { try? fm.removeItem(at: log) }
+        guard let handle = try? FileHandle(forWritingTo: log) else {
+            return L("写不了临时文件 \(log.path)", "can't create temp file \(log.path)")
+        }
+        defer { try? handle.close() }
+
+        let proc = process(arguments)
+        proc.standardOutput = handle
+        proc.standardError = handle
+        let outcome = wait(proc, timeout: timeout)
+        let command = arguments.joined(separator: " ")
+        let headline: String
+        switch outcome {
+        case .exited(0):
+            return nil
+        case .couldNotStart(let error):
+            return L("\(command) 启动不了：\(error.localizedDescription)",
+                     "\(command) couldn't start: \(error.localizedDescription)")
+        case .timedOut:
+            headline = L("\(command) 超过 \(Int(timeout)) 秒没返回，已强制结束",
+                         "\(command) didn't finish within \(Int(timeout))s and was killed")
+        case .exited(let status):
+            headline = L("\(command) 退出码 \(status)", "\(command) exited with status \(status)")
+        }
+        let output = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        let tail = output.split(separator: "\n").suffix(8).joined(separator: "\n")
+        return tail.isEmpty ? headline : headline + "\n\n" + tail
+    }
+
+    private enum Outcome { case exited(Int32), timedOut, couldNotStart(Error) }
+
+    private static func wait(_ proc: Process, timeout: TimeInterval) -> Outcome {
+        do { try proc.run() } catch { return .couldNotStart(error) }
         let deadline = Date().addingTimeInterval(timeout)
         while proc.isRunning && Date() < deadline {
             Thread.sleep(forTimeInterval: 0.2)
         }
-        if proc.isRunning { proc.terminate(); return false }
-        return proc.terminationStatus == 0
+        if proc.isRunning { proc.terminate(); return .timedOut }
+        return .exited(proc.terminationStatus)
     }
 
     /// A configured, not-yet-started child with the fixed-up PATH — for long-running

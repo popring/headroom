@@ -584,19 +584,27 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         // Let follow show it; with follow off, pin it so the click still lands.
         pinnedKey = followDesktop ? nil : key
         updateTitle()
-        guard !slot.isLiveSwapSlot else { return }
+        guard !slot.isLiveSwapSlot else {
+            showAlert(.informational, L("已经在用这个号", "Already on This Account"),
+                      L("Claude Code CLI 现在就在 \(slot.displayName)（cswap 槽位 \(slot.localID)），不用切",
+                        "Claude Code CLI is already on \(slot.displayName) (cswap slot \(slot.localID))"))
+            return
+        }
         DispatchQueue.global(qos: .userInitiated).async {
-            guard !CLI.run(["cswap", "switch", slot.localID], timeout: 30) else { return }
+            guard let why = CLI.failure(["cswap", "switch", slot.localID], timeout: 30) else { return }
             DispatchQueue.main.async {
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = L("切换失败", "Switch Failed")
-                alert.informativeText = L("在终端跑 cswap switch \(slot.localID) 看具体原因",
-                                          "Run cswap switch \(slot.localID) in a terminal to see why")
-                NSApp.activate(ignoringOtherApps: true)
-                alert.runModal()
+                self.showAlert(.warning, L("切换失败", "Switch Failed"), why)
             }
         }
+    }
+
+    private func showAlert(_ style: NSAlert.Style, _ title: String, _ text: String) {
+        let alert = NSAlert()
+        alert.alertStyle = style
+        alert.messageText = title
+        alert.informativeText = text
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     @objc private func autoSwitchClicked() {
