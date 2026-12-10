@@ -62,6 +62,22 @@ struct ExtraUsage {
     var hasBuffer: Bool { limitMinor > 0 }
 }
 
+/// Spend with no cap to measure it against (a LiteLLM key without `max_budget`):
+/// there's no percentage, only the amount.
+struct Spend {
+    let amount: Double      // dollars
+    let period: String?     // budget_duration, e.g. "30d"; nil = all-time total
+    let resetsAt: Date?
+
+    var line: String {
+        let dollars = String(format: "$%.2f", amount)
+        var text = period.map { L("本周期（\($0)）已花 \(dollars)", "\(dollars) spent this \($0) period") }
+            ?? L("已花 \(dollars)", "\(dollars) spent")
+        if let resetsAt { text += " · " + L("重置 ", "resets ") + Fmt.until(resetsAt) }
+        return text
+    }
+}
+
 /// One account (in Claude Code = one team; other providers may use a different granularity).
 struct Account {
     /// Provider identifier, see `UsageProvider.id`.
@@ -92,6 +108,7 @@ struct Account {
     var fetchedAt: Date?
     var windows: [LimitWindow] = []
     var extraUsage: ExtraUsage?
+    var spend: Spend?
     var error: String?
 
     /// Key for "same org" checks, uuid preferred. Only safe against this account's own

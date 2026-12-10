@@ -17,12 +17,9 @@ final class SettingsWindowController: NSWindowController {
     private let codexCheck = NSButton(checkboxWithTitle: "Codex", target: nil, action: nil)
     private let litellmCheck = NSButton(checkboxWithTitle: L("LiteLLM 网关", "LiteLLM Gateway"), target: nil, action: nil)
     private let baseURLField = NSTextField()
-    // Masked/plain API key are two fields swapped in place (an NSSecureTextField can't
-    // reveal itself); the visible one holds the truth, and they sync on toggle.
-    private let apiKeyField = NSSecureTextField()
-    private let apiKeyPlainField = NSTextField()
-    private let apiKeyToggle = NSButton()
-    private var apiKeyVisible = false
+    private let keysStack = NSStackView()
+    private var addKeyButton: NSButton!
+    private var keyRows: [GatewayKeyRow] { keysStack.arrangedSubviews.compactMap { $0 as? GatewayKeyRow } }
     private let pollField = NSTextField()
     private let pollStepper = NSStepper()
     private let languagePopup = NSPopUpButton()
@@ -86,16 +83,11 @@ final class SettingsWindowController: NSWindowController {
 
     private func buildContent() -> NSView {
         baseURLField.placeholderString = "https://gateway.example.com"
-        apiKeyField.placeholderString = "sk-…"
-        apiKeyPlainField.placeholderString = "sk-…"
-        apiKeyPlainField.isHidden = true
-        apiKeyToggle.bezelStyle = .inline
-        apiKeyToggle.isBordered = false
-        apiKeyToggle.image = NSImage(systemSymbolName: "eye",
-                                     accessibilityDescription: L("显示 API Key", "Show API Key"))
-        apiKeyToggle.target = self
-        apiKeyToggle.action = #selector(apiKeyToggleClicked)
-        apiKeyToggle.toolTip = L("显示/隐藏明文", "Show/hide plain text")
+        keysStack.orientation = .vertical
+        keysStack.alignment = .leading
+        keysStack.spacing = 6
+        addKeyButton = NSButton(title: L("添加 Key", "Add Key"), target: self, action: #selector(addKeyClicked))
+        addKeyButton.controlSize = .small
 
         let pollFormatter = NumberFormatter()
         pollFormatter.minimum = 5
@@ -199,9 +191,10 @@ final class SettingsWindowController: NSWindowController {
         sourceStack.setCustomSpacing(4, after: claudeCheck)
         sourceStack.setCustomSpacing(6, after: litellmCheck)
 
-        let apiKeyRow = NSStackView(views: [apiKeyField, apiKeyPlainField, apiKeyToggle])
-        apiKeyRow.orientation = .horizontal
-        apiKeyRow.spacing = 6
+        let keysColumn = NSStackView(views: [keysStack, addKeyButton])
+        keysColumn.orientation = .vertical
+        keysColumn.alignment = .leading
+        keysColumn.spacing = 6
 
         // The "中文" / "English" items stay in their own language, never translated with the UI.
         languagePopup.addItems(withTitles: [L("跟随系统", "Follow System"), "中文", "English"])
@@ -209,7 +202,7 @@ final class SettingsWindowController: NSWindowController {
         let grid = NSGridView(views: [
             [gridLabel(L("显示来源", "Sources")), sourceStack],
             [gridLabel(L("网关地址", "Gateway URL")), baseURLField],
-            [gridLabel(L("网关 API Key", "Gateway API Key")), apiKeyRow],
+            [gridLabel(L("网关 API Key", "Gateway API Keys")), keysColumn],
             [gridLabel(L("轮询间隔", "Poll Interval")), pollRow],
             [gridLabel(L("切号阈值", "Switch At")), NSStackView(views: [thresholdRow, installRow])],
             [gridLabel(L("界面语言", "Language")), languagePopup],
@@ -220,8 +213,6 @@ final class SettingsWindowController: NSWindowController {
         grid.rowSpacing = 10
         grid.columnSpacing = 12
         baseURLField.widthAnchor.constraint(equalToConstant: 280).isActive = true
-        apiKeyField.widthAnchor.constraint(equalToConstant: 280).isActive = true
-        apiKeyPlainField.widthAnchor.constraint(equalToConstant: 280).isActive = true
 
         let reveal = NSButton(title: L("在 Finder 中显示配置文件", "Reveal Config File in Finder"),
                               target: self, action: #selector(revealClicked))
@@ -295,23 +286,24 @@ final class SettingsWindowController: NSWindowController {
         let litellm = settings.forProvider("litellm")
         litellmCheck.state = litellm.enabled ? .on : .off
         baseURLField.stringValue = litellm.string("baseURL") ?? ""
-        apiKeyValue = litellm.string("apiKey") ?? ""
-        setApiKeyVisible(false)             // always start masked
+        var keys = LiteLLMProvider.configuredKeys().keys
 
         // Values absent from the config file but effective anyway (env vars / ~/.zshrc):
         // fill them into the fields and label the source — otherwise the panel looks blank
         // while the gateway keeps producing numbers, which is confusing.
         litellmNoteRow.isHidden = true
-        if baseURLField.stringValue.isEmpty, apiKeyValue.isEmpty,
-           let cfg = LiteLLMProvider.resolveConfig(), cfg.source != .configFile {
+        if keys.isEmpty, let cfg = LiteLLMProvider.resolveConfig() {
             baseURLField.stringValue = cfg.baseURL
-            apiKeyValue = cfg.apiKey
+            keys = cfg.keys
             litellmNote.stringValue = String(
                 format: L("当前值读自 %@；点保存会写进配置文件（此后以配置文件为准）",
                           "Current values read from %@; Save writes them to the config file (which then takes precedence)"),
                 cfg.source.label)
             litellmNoteRow.isHidden = false
         }
+        keysStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        keys.forEach { addKeyRow(name: $0.name ?? "", apiKey: $0.apiKey) }
+        if keys.isEmpty { addKeyRow() }
 
         pollField.integerValue = max(5, settings.pollMinutes)
         pollStepper.integerValue = pollField.integerValue
@@ -383,39 +375,26 @@ final class SettingsWindowController: NSWindowController {
     @objc private func litellmToggled() {
         let on = litellmCheck.state == .on
         baseURLField.isEnabled = on
-        apiKeyField.isEnabled = on
-        apiKeyPlainField.isEnabled = on
-        apiKeyToggle.isEnabled = on
+        keyRows.forEach { $0.isEnabled = on }
+        addKeyButton.isEnabled = on
     }
 
-    private var apiKeyValue: String {
-        get { (apiKeyVisible ? apiKeyPlainField : apiKeyField).stringValue }
-        set {
-            apiKeyField.stringValue = newValue
-            apiKeyPlainField.stringValue = newValue
+    private func addKeyRow(name: String = "", apiKey: String = "") {
+        let row = GatewayKeyRow(name: name, apiKey: apiKey)
+        row.onRemove = { [weak self] row in
+            guard let self else { return }
+            row.removeFromSuperview()
+            if self.keyRows.isEmpty { self.addKeyRow() }   // keep one row to type into
+            self.fitWindow()
         }
+        row.isEnabled = litellmCheck.state == .on
+        keysStack.addArrangedSubview(row)
     }
 
-    @objc private func apiKeyToggleClicked() {
-        setApiKeyVisible(!apiKeyVisible)
-    }
-
-    private func setApiKeyVisible(_ visible: Bool) {
-        let current = apiKeyValue          // grab the value before toggling; don't lose half-typed input
-        let wasEditingKey = apiKeyField.currentEditor() != nil
-            || apiKeyPlainField.currentEditor() != nil
-        apiKeyVisible = visible
-        apiKeyValue = current
-        apiKeyField.isHidden = visible
-        apiKeyPlainField.isHidden = !visible
-        apiKeyToggle.image = NSImage(systemSymbolName: visible ? "eye.slash" : "eye",
-                                     accessibilityDescription: visible
-                                        ? L("隐藏 API Key", "Hide API Key")
-                                        : L("显示 API Key", "Show API Key"))
-        // If the key was being edited, move focus along; don't leave the caret in a hidden field
-        if wasEditingKey {
-            window?.makeFirstResponder(visible ? apiKeyPlainField : apiKeyField)
-        }
+    @objc private func addKeyClicked() {
+        addKeyRow()
+        fitWindow()
+        window?.makeFirstResponder(keyRows.last?.nameField)
     }
 
     @objc private func pollStepped() {
@@ -628,9 +607,11 @@ final class SettingsWindowController: NSWindowController {
                     "codex": codexCheck.state == .on,
                     "litellm": litellmCheck.state == .on,
                 ],
+                // `keys` is the one way to say it; the legacy single `apiKey` goes.
                 providerOptions: ["litellm": [
                     "baseURL": baseURLField.stringValue.trimmingCharacters(in: .whitespaces),
-                    "apiKey": apiKeyValue.trimmingCharacters(in: .whitespaces),
+                    "keys": keyRows.compactMap(\.entry),
+                    "apiKey": NSNull(),
                 ]],
                 pollMinutes: max(5, pollField.integerValue),
                 language: ["auto", "zh", "en"][max(0, languagePopup.indexOfSelectedItem)])
@@ -647,5 +628,91 @@ final class SettingsWindowController: NSWindowController {
         }
         onSave?()
         window?.close()
+    }
+}
+
+/// One gateway key in the settings list: name, masked key with an eye toggle, remove.
+///
+/// Masked/plain key are two fields swapped in place (an NSSecureTextField can't reveal
+/// itself); the visible one holds the truth, and they sync on toggle.
+private final class GatewayKeyRow: NSStackView {
+    let nameField = NSTextField()
+    private let secureField = NSSecureTextField()
+    private let plainField = NSTextField()
+    private let toggle = NSButton()
+    private let removeButton = NSButton()
+    private var revealed = false
+    var onRemove: ((GatewayKeyRow) -> Void)?
+
+    init(name: String, apiKey: String) {
+        super.init(frame: .zero)
+        orientation = .horizontal
+        spacing = 6
+        nameField.placeholderString = L("名字（可选）", "Name (optional)")
+        nameField.stringValue = name
+        secureField.placeholderString = "sk-…"
+        plainField.placeholderString = "sk-…"
+        self.apiKey = apiKey
+        for button in [toggle, removeButton] {
+            button.bezelStyle = .inline
+            button.isBordered = false
+            button.target = self
+        }
+        toggle.action = #selector(toggleClicked)
+        toggle.toolTip = L("显示/隐藏明文", "Show/hide plain text")
+        removeButton.action = #selector(removeClicked)
+        removeButton.image = NSImage(systemSymbolName: "minus.circle",
+                                     accessibilityDescription: L("删除这个 key", "Remove this key"))
+        removeButton.toolTip = L("删除这个 key", "Remove this key")
+        nameField.widthAnchor.constraint(equalToConstant: 90).isActive = true
+        secureField.widthAnchor.constraint(equalToConstant: 160).isActive = true
+        plainField.widthAnchor.constraint(equalToConstant: 160).isActive = true
+        [nameField, secureField, plainField, toggle, removeButton].forEach(addArrangedSubview)
+        setRevealed(false)                  // always start masked
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    var apiKey: String {
+        get { (revealed ? plainField : secureField).stringValue }
+        set {
+            secureField.stringValue = newValue
+            plainField.stringValue = newValue
+        }
+    }
+
+    /// The config entry for this row; nil when no key was typed.
+    var entry: [String: String]? {
+        let key = apiKey.trimmingCharacters(in: .whitespaces)
+        let name = nameField.stringValue.trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty else { return nil }
+        return name.isEmpty ? ["apiKey": key] : ["name": name, "apiKey": key]
+    }
+
+    var isEnabled = true {
+        didSet {
+            for control in [nameField, secureField, plainField, toggle, removeButton] as [NSControl] {
+                control.isEnabled = isEnabled
+            }
+        }
+    }
+
+    @objc private func toggleClicked() { setRevealed(!revealed) }
+
+    @objc private func removeClicked() { onRemove?(self) }
+
+    private func setRevealed(_ reveal: Bool) {
+        let current = apiKey               // grab the value before toggling; don't lose half-typed input
+        let wasEditing = secureField.currentEditor() != nil || plainField.currentEditor() != nil
+        revealed = reveal
+        apiKey = current
+        secureField.isHidden = reveal
+        plainField.isHidden = !reveal
+        toggle.image = NSImage(systemSymbolName: reveal ? "eye.slash" : "eye",
+                               accessibilityDescription: reveal
+                                  ? L("隐藏 API Key", "Hide API Key")
+                                  : L("显示 API Key", "Show API Key"))
+        // If the key was being edited, move focus along; don't leave the caret in a hidden field
+        if wasEditing { window?.makeFirstResponder(reveal ? plainField : secureField) }
     }
 }

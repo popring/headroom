@@ -11,11 +11,20 @@ struct Settings {
 
     struct ProviderSettings {
         var enabled: Bool
-        var options: [String: String]
+        /// The provider's JSON object as written; accessors below read typed values from it.
+        var raw: [String: Any] = [:]
 
         func string(_ key: String) -> String? {
-            let v = options[key]
+            let v = raw[key] as? String
             return (v?.isEmpty ?? true) ? nil : v
+        }
+
+        /// An array of objects (e.g. LiteLLM `keys`), string values only. A non-object
+        /// element reads as an empty entry so diagnostics can point at it.
+        func list(_ key: String) -> [[String: String]] {
+            (raw[key] as? [Any])?.map {
+                ($0 as? [String: Any])?.compactMapValues { $0 as? String } ?? [:]
+            } ?? []
         }
     }
 
@@ -25,6 +34,9 @@ struct Settings {
     var language: String
     /// Display names keyed by account key (`--dump` prints each key), e.g. "codex:codex".
     var aliases: [String: String] = [:]
+    /// Why config.json couldn't be used (unreadable / not JSON / not an object). The app
+    /// then runs on defaults; `--dump` and the menu say so instead of looking unconfigured.
+    var loadError: String?
 
     /// Respects XDG_CONFIG_HOME (default ~/.config). Note `homeDirectoryForCurrentUser`
     /// ignores the $HOME env var, so tests can only isolate config via XDG_CONFIG_HOME.
@@ -51,23 +63,31 @@ struct Settings {
         // Done here rather than in the app-launch callback so UI-less paths like --dump are covered too.
         tightenPermissionsIfNeeded()
 
-        guard let data = try? Data(contentsOf: path),
-              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else {
+        guard FileManager.default.fileExists(atPath: path.path) else {
             writeTemplateIfMissing()
             return .defaults
+        }
+        func failed(_ reason: String) -> Settings {
+            var settings = Settings.defaults
+            settings.loadError = reason
+            return settings
+        }
+        let root: [String: Any]
+        do {
+            let parsed = try JSONSerialization.jsonObject(with: try Data(contentsOf: path))
+            guard let object = parsed as? [String: Any] else { return failed("top level is not a JSON object") }
+            root = object
+        } catch {
+            let ns = error as NSError
+            let reason = ns.userInfo[NSDebugDescriptionErrorKey] as? String ?? ns.localizedDescription
+            return failed(reason.hasSuffix(".") ? String(reason.dropLast()) : reason)
         }
 
         var providers: [String: ProviderSettings] = [:]
         if let raw = root["providers"] as? [String: Any] {
             for (id, value) in raw {
                 guard let dict = value as? [String: Any] else { continue }
-                let options = dict
-                    .filter { $0.key != "enabled" }
-                    .compactMapValues { $0 as? String }
-                providers[id] = ProviderSettings(
-                    enabled: dict["enabled"] as? Bool ?? true,
-                    options: options)
+                providers[id] = ProviderSettings(enabled: dict["enabled"] as? Bool ?? true, raw: dict)
             }
         }
 
@@ -88,11 +108,18 @@ struct Settings {
     /// Merge the panel's values back into config.json, then reload immediately.
     ///
     /// Merge rather than rewrite: the user's hand-written `_说明`/`_note` entries and
-    /// fields the panel doesn't manage are preserved.
+    /// fields the panel doesn't manage are preserved. Option values are JSON values;
+    /// `NSNull()` removes the field (JSON Merge Patch semantics).
     static func save(providerEnabled: [String: Bool],
-                     providerOptions: [String: [String: String]],
+                     providerOptions: [String: [String: Any]],
                      pollMinutes: Int,
                      language: String) throws {
+        // Merging into a file that doesn't parse would replace everything the user wrote.
+        if let reason = load().loadError {
+            throw CocoaError(.fileReadCorruptFile, userInfo: [
+                NSLocalizedDescriptionKey: L("config.json 解析失败（\(reason)），先手动修好：\(path.path)",
+                                             "config.json didn't parse (\(reason)); fix it by hand first: \(path.path)")])
+        }
         var root = (try? Data(contentsOf: path))
             .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
 
@@ -105,7 +132,7 @@ struct Settings {
         for (id, enabled) in providerEnabled {
             var p = providers[id] as? [String: Any] ?? [:]
             p["enabled"] = enabled
-            for (key, value) in providerOptions[id] ?? [:] { p[key] = value }
+            for (key, value) in providerOptions[id] ?? [:] { p[key] = value is NSNull ? nil : value }
             providers[id] = p
         }
         root["providers"] = providers
@@ -126,7 +153,7 @@ struct Settings {
     /// Settings for one provider; unconfigured providers default to enabled with no options,
     /// so everything works out of the box.
     func forProvider(_ id: String) -> ProviderSettings {
-        providers[id] ?? ProviderSettings(enabled: true, options: [:])
+        providers[id] ?? ProviderSettings(enabled: true)
     }
 
     // MARK: - Template
@@ -161,8 +188,8 @@ struct Settings {
             "litellm": {
               "enabled": false,
               "baseURL": "",
-              "apiKey": "",
-              "_说明": "自建 LiteLLM 网关。填上 baseURL 和 apiKey 并把 enabled 改成 true。也可以改用环境变量 LITELLM_BASE_URL / LITELLM_API_KEY。"
+              "keys": [],
+              "_说明": "自建 LiteLLM 网关。填上 baseURL，在 keys 里每个 key 写一项 {\"name\": \"work\", \"apiKey\": \"sk-…\"}（name 可省，菜单里显示用），把 enabled 改成 true。没填 keys 时读环境变量 LITELLM_BASE_URL / LITELLM_API_KEY。"
             }
           }
         }
@@ -189,8 +216,8 @@ struct Settings {
             "litellm": {
               "enabled": false,
               "baseURL": "",
-              "apiKey": "",
-              "_note": "Self-hosted LiteLLM gateway. Fill in baseURL and apiKey, then set enabled to true. Env vars LITELLM_BASE_URL / LITELLM_API_KEY also work."
+              "keys": [],
+              "_note": "Self-hosted LiteLLM gateway. Fill in baseURL, add one entry per key under keys, e.g. {\"name\": \"work\", \"apiKey\": \"sk-…\"} (name is optional, shown in the menu), then set enabled to true. With no keys, env vars LITELLM_BASE_URL / LITELLM_API_KEY are used."
             }
           }
         }

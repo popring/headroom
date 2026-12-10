@@ -13,27 +13,47 @@ struct LiteLLMProvider: UsageProvider {
     let id = "litellm"
     let displayName = "LiteLLM"
 
-    private static let cacheFile = AppHome.url
+    /// One cache file per key: keys refresh in parallel, so each writes only its own file.
+    private static let cacheDir = AppHome.url
+        .appendingPathComponent(".cache/headroom/litellm")
+
+    private static func cacheFile(for key: GatewayKey) -> URL {
+        cacheDir.appendingPathComponent("\(key.id).json")
+    }
+
+    /// Pre-multi-key flat cache; no longer read. Only diagnostics mention it.
+    private static let legacyCacheFile = AppHome.url
         .appendingPathComponent(".cache/headroom/litellm.json")
 
     // MARK: - Configuration
 
-    /// Sources for the base URL and API key, in priority order.
+    /// One key on the gateway; each becomes its own account row.
+    struct GatewayKey {
+        /// Stable id derived from the key itself (last 4 chars, `-2`/`-3` on collision),
+        /// so account keys `litellm:<id>` used by aliases and pinning survive a rename.
+        let id: String
+        let name: String?
+        let apiKey: String
+        var masked: String { "…" + apiKey.suffix(4) }
+    }
+
+    /// The gateway URL plus its keys (never empty).
     ///
     /// An .app launched from Finder **gets no shell environment variables**, so we must
     /// be able to fish the two exports out of `~/.zshrc` — otherwise the packaged app
     /// would show no data.
     struct Config {
         let baseURL: String
-        let apiKey: String
+        let keys: [GatewayKey]
         /// Where the values came from — the settings panel surfaces this to the user.
         let source: Source
 
         enum Source {
-            case configFile, environment, zshrc
+            case configKeys, configLegacyKey, environment, zshrc
             var label: String {
                 switch self {
-                case .configFile: return L("配置文件", "config file")
+                case .configKeys: return L("配置文件 keys", "config keys")
+                case .configLegacyKey: return L("配置文件 apiKey（旧写法）", "config apiKey (legacy)")
                 case .environment: return L("环境变量", "environment variable")
                 case .zshrc: return "~/.zshrc"
                 }
@@ -41,18 +61,34 @@ struct LiteLLMProvider: UsageProvider {
         }
     }
 
-    static func resolveConfig() -> Config? {
-        // 1) Config file first — the proper entry point for regular users
+    /// Keys written in the config file: `keys: [{name, apiKey}]`, else the legacy single
+    /// `apiKey`. Entries with a blank key are skipped.
+    static func configuredKeys() -> (keys: [GatewayKey], source: Config.Source) {
         let settings = Settings.shared.forProvider("litellm")
-        if let base = settings.string("baseURL"), let key = settings.string("apiKey") {
-            return Config(baseURL: base, apiKey: key, source: .configFile)
+        let entries: [(name: String?, apiKey: String)] = settings.list("keys").compactMap {
+            let key = ($0["apiKey"] ?? "").trimmingCharacters(in: .whitespaces)
+            let name = ($0["name"] ?? "").trimmingCharacters(in: .whitespaces)
+            return key.isEmpty ? nil : (name.isEmpty ? nil : name, key)
+        }
+        if entries.isEmpty, let legacy = settings.string("apiKey") {
+            return (identify([(nil, legacy)]), .configLegacyKey)
+        }
+        return (identify(entries), .configKeys)
+    }
+
+    /// Every accepted shape normalizes here: the config file's keys, or (only when it has
+    /// none) env vars, then `~/.zshrc` exports — each as a one-element list.
+    static func resolveConfig() -> Config? {
+        let (keys, source) = configuredKeys()
+        if !keys.isEmpty {
+            guard let base = Settings.shared.forProvider("litellm").string("baseURL") else { return nil }
+            return Config(baseURL: base, keys: keys, source: source)
         }
 
-        // 2) Environment variables
         let env = ProcessInfo.processInfo.environment
         if let base = env["LITELLM_BASE_URL"], let key = env["LITELLM_API_KEY"],
            !base.isEmpty, !key.isEmpty {
-            return Config(baseURL: base, apiKey: key, source: .environment)
+            return Config(baseURL: base, keys: identify([(nil, key)]), source: .environment)
         }
 
         let zshrc = AppHome.url
@@ -75,59 +111,131 @@ struct LiteLLMProvider: UsageProvider {
         guard let base = found["LITELLM_BASE_URL"], let key = found["LITELLM_API_KEY"] else {
             return nil
         }
-        return Config(baseURL: base, apiKey: key, source: .zshrc)
+        return Config(baseURL: base, keys: identify([(nil, key)]), source: .zshrc)
+    }
+
+    private static func identify(_ entries: [(name: String?, apiKey: String)]) -> [GatewayKey] {
+        var seen: [String: Int] = [:]
+        return entries.map { entry in
+            let tail = String(entry.apiKey.suffix(4))
+            seen[tail, default: 0] += 1
+            let n = seen[tail]!
+            return GatewayKey(id: n == 1 ? tail : "\(tail)-\(n)", name: entry.name, apiKey: entry.apiKey)
+        }
+    }
+
+    // MARK: - Diagnostics
+
+    /// How the config resolved (source, gateway, each key masked to its last 4) and what's
+    /// wrong with it. `accounts` supplies display names that come from the cache.
+    static func diagnose(accounts: [Account]) -> (resolution: [String], findings: [ConfigCheck.Finding]) {
+        let settings = Settings.shared.forProvider("litellm")
+        var findings: [ConfigCheck.Finding] = []
+        func error(_ text: String) { findings.append(.init(isError: true, text: text)) }
+        func warning(_ text: String) { findings.append(.init(isError: false, text: text)) }
+
+        if let keys = settings.raw["keys"], !(keys is [Any]) {
+            error(L("providers.litellm.keys 要是 [{\"name\", \"apiKey\"}] 列表",
+                    "providers.litellm.keys must be a list of {\"name\", \"apiKey\"} objects"))
+        }
+        var firstIndex: [String: Int] = [:]
+        for (i, entry) in settings.list("keys").enumerated() {
+            let key = (entry["apiKey"] ?? "").trimmingCharacters(in: .whitespaces)
+            let entryName = "providers.litellm.keys[\(i)]" + (entry["name"].map { " (\"\($0)\")" } ?? "")
+            if key.isEmpty {
+                error(L("\(entryName) 没有 apiKey，已跳过", "\(entryName) has no apiKey; skipped"))
+            } else if let first = firstIndex[key] {
+                warning(L("\(entryName) 和 keys[\(first)] 是同一个 key，会显示成两行",
+                          "\(entryName) is the same key as keys[\(first)]; it shows as a second row"))
+            } else {
+                firstIndex[key] = i
+            }
+        }
+
+        let configured = configuredKeys()
+        if !configured.keys.isEmpty, settings.string("baseURL") == nil {
+            error(L("providers.litellm.baseURL 是空的，所以 LiteLLM 一个 key 都不显示",
+                    "providers.litellm.baseURL is empty, so no LiteLLM key is shown"))
+        }
+        if configured.source == .configLegacyKey, !configured.keys.isEmpty {
+            warning(L("providers.litellm.apiKey 是旧的单 key 写法：仍然有效，但设置面板保存时会改写成 keys: [{\"apiKey\": …}]",
+                      "providers.litellm.apiKey is the legacy single-key field: it still works, but Settings → Save rewrites it as keys: [{\"apiKey\": …}]"))
+        }
+        if FileManager.default.fileExists(atPath: legacyCacheFile.path) {
+            warning(L("~/.cache/headroom/litellm.json 是旧缓存，已不再读取（现在每个 key 一个文件，在 ~/.cache/headroom/litellm/）；跑 --dump --refresh 重新拉取后可删掉旧文件",
+                      "~/.cache/headroom/litellm.json is the old cache and is no longer read (now one file per key in ~/.cache/headroom/litellm/); run --dump --refresh to refetch, then the old file can be deleted"))
+        }
+
+        guard let cfg = resolveConfig() else {
+            if configured.keys.isEmpty, settings.raw["enabled"] as? Bool == true {
+                warning(L("LiteLLM 已启用，但配置 keys、环境变量 LITELLM_API_KEY、~/.zshrc 里都没找到 key",
+                          "LiteLLM is enabled, but no key was found in config keys, env LITELLM_API_KEY, or ~/.zshrc"))
+            }
+            return ([L("LiteLLM：没有生效的配置", "LiteLLM: nothing configured")], findings)
+        }
+        if !isHTTPURL(cfg.baseURL) {
+            error(L("LiteLLM 网关地址 \"\(cfg.baseURL)\"（来自\(cfg.source.label)）不是 http(s) URL",
+                    "LiteLLM gateway \"\(cfg.baseURL)\" (from \(cfg.source.label)) is not an http(s) URL"))
+        }
+        let resolution = [L("LiteLLM：来源 \(cfg.source.label) · 网关 \(cfg.baseURL)",
+                            "LiteLLM: source \(cfg.source.label) · gateway \(cfg.baseURL)")]
+            + cfg.keys.map { key in
+                let shown = accounts.first { $0.key == "litellm:\(key.id)" }?.displayName
+                    ?? key.name ?? key.masked
+                return "  [litellm:\(key.id)]  \(shown)  \(key.masked)"
+            }
+        return (resolution, findings)
+    }
+
+    private static func isHTTPURL(_ string: String) -> Bool {
+        guard let url = URL(string: string), let scheme = url.scheme?.lowercased() else { return false }
+        return ["http", "https"].contains(scheme) && !(url.host ?? "").isEmpty
     }
 
     // MARK: - UsageProvider
 
     func readAccounts() -> [Account] {
-        [readAccount()].compactMap { $0 }
+        Self.resolveConfig()?.keys.map(readAccount) ?? []   // unconfigured: hide entirely
     }
 
-    private func readAccount() -> Account? {
-        guard Self.resolveConfig() != nil else { return nil }   // unconfigured: hide entirely
-
-        var account = Account(providerID: id, localID: "key", label: L("网关", "Gateway"))
+    private func readAccount(_ key: GatewayKey) -> Account {
+        var account = Account(providerID: id, localID: key.id, label: key.masked)
         account.isLoggedIn = true
+        account.org = key.name
 
-        guard let data = try? Data(contentsOf: Self.cacheFile),
+        guard let data = try? Data(contentsOf: Self.cacheFile(for: key)),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else {
             account.error = L("还没取过，点「立即刷新」", "Not fetched yet — click \"Refresh Now\"")
             return account
         }
 
-        account.org = root["alias"] as? String ?? L("AI 网关", "AI Gateway")
+        if account.org == nil { account.org = root["alias"] as? String }
         account.fetchedAt = (root["fetchedAt"] as? Double).map { Date(timeIntervalSince1970: $0) }
 
         let spend = root["spend"] as? Double ?? 0
-        let maxBudget = root["maxBudget"] as? Double
+        let duration = root["duration"] as? String
+        let resets = (root["resetAt"] as? String).flatMap { iso -> Date? in
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = f.date(from: iso) { return d }
+            f.formatOptions = [.withInternetDateTime]
+            return f.date(from: iso)
+        }
 
-        if let maxBudget, maxBudget > 0 {
+        if let maxBudget = root["maxBudget"] as? Double, maxBudget > 0 {
             account.extraUsage = ExtraUsage(
                 usedMinor: Int((spend * 100).rounded()),
                 limitMinor: Int((maxBudget * 100).rounded()))
-            var resets: Date?
-            if let iso = root["resetAt"] as? String {
-                let f = ISO8601DateFormatter()
-                f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                resets = f.date(from: iso) ?? {
-                    let g = ISO8601DateFormatter()
-                    g.formatOptions = [.withInternetDateTime]
-                    return g.date(from: iso)
-                }()
-            }
             account.windows = [LimitWindow(
                 kind: "budget",
-                label: root["duration"] as? String ?? "",
+                label: duration ?? "",
                 percent: spend / maxBudget * 100,
                 resetsAt: resets,
                 isActive: true)]
         } else {
             // With no budget cap there's only spend — no percentage to compute.
-            account.extraUsage = ExtraUsage(usedMinor: Int((spend * 100).rounded()), limitMinor: 0)
-            account.error = String(
-                format: L("已花 $%.2f（未设预算上限）", "spent $%.2f (no budget cap set)"), spend)
+            account.spend = Spend(amount: spend, period: duration, resetsAt: resets)
         }
 
         return account
@@ -138,13 +246,16 @@ struct LiteLLMProvider: UsageProvider {
             return .failed(L("没配 LITELLM_BASE_URL / LITELLM_API_KEY",
                              "LITELLM_BASE_URL / LITELLM_API_KEY not set"))
         }
+        guard let key = cfg.keys.first(where: { $0.id == account.localID }) else {
+            return .failed(L("配置里已没有这个 key", "this key is no longer in the config"))
+        }
         let base = cfg.baseURL.hasSuffix("/") ? String(cfg.baseURL.dropLast()) : cfg.baseURL
         guard let url = URL(string: "\(base)/key/info") else {
             return .failed(L("LITELLM_BASE_URL 不是合法 URL", "LITELLM_BASE_URL is not a valid URL"))
         }
 
         var request = URLRequest(url: url, timeoutInterval: 20)
-        request.setValue("Bearer \(cfg.apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(key.apiKey)", forHTTPHeaderField: "Authorization")
 
         var payload: Data?
         var status = 0
@@ -160,6 +271,9 @@ struct LiteLLMProvider: UsageProvider {
             return .failed(L("网关超时", "gateway timed out"))
         }
         if let failure { return .failed(failure) }
+        if status == 401 || status == 403 {
+            return .failed(L("网关拒绝了这个 key（HTTP \(status)）", "gateway rejected this key (HTTP \(status))"))
+        }
         guard status == 200 else {
             return .failed(L("网关返回 HTTP \(status)", "gateway returned HTTP \(status)"))
         }
@@ -171,7 +285,7 @@ struct LiteLLMProvider: UsageProvider {
         // Persist only the fields we use — not the whole response (permissions, internal ids).
         let slim: [String: Any] = [
             "fetchedAt": Date().timeIntervalSince1970,
-            "alias": info["key_alias"] as? String ?? L("AI 网关", "AI Gateway"),
+            "alias": info["key_alias"] as? String as Any,
             "spend": info["spend"] as? Double ?? 0,
             "maxBudget": info["max_budget"] as? Double as Any,
             "duration": info["budget_duration"] as? String as Any,
@@ -179,10 +293,8 @@ struct LiteLLMProvider: UsageProvider {
         ].compactMapValues { $0 is NSNull ? nil : $0 }
 
         do {
-            try FileManager.default.createDirectory(
-                at: Self.cacheFile.deletingLastPathComponent(),
-                withIntermediateDirectories: true)
-            try JSONSerialization.data(withJSONObject: slim).write(to: Self.cacheFile)
+            try FileManager.default.createDirectory(at: Self.cacheDir, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: slim).write(to: Self.cacheFile(for: key))
         } catch {
             return .failed(L("缓存写不进去：\(error.localizedDescription)",
                              "can't write cache: \(error.localizedDescription)"))

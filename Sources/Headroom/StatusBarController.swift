@@ -289,6 +289,19 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func rebuildMenu() {
         menu.removeAllItems()
 
+        // A broken config otherwise just looks unconfigured; say so, details in --dump.
+        let configErrors = ConfigCheck.run(accounts: accounts).findings.filter(\.isError)
+        if let first = configErrors.first {
+            let text = first.text.count > 90 ? first.text.prefix(89) + "…" : first.text
+            let more = configErrors.count > 1
+                ? L("（还有 \(configErrors.count - 1) 条）", " (+\(configErrors.count - 1) more)") : ""
+            let item = info("⚠ " + text + more, size: 11, color: .systemOrange)
+            item.toolTip = (configErrors.map(\.text) + [L("详情：Headroom --dump", "Details: Headroom --dump")])
+                .joined(separator: "\n")
+            menu.addItem(item)
+            menu.addItem(.separator())
+        }
+
         let shown = visibleAccounts
         if shown.isEmpty {
             menu.addItem(info(L("没有已登录的账号", "No logged-in accounts"), size: 12))
@@ -441,6 +454,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             let note = error.contains("429") ? L("限流中", "rate-limited") : error
             let age = account.cacheAge.map { " · " + L("数据 ", "data ") + Fmt.ago($0) } ?? ""
             menu.addItem(info("   ⚠ \(note)\(age)", size: 11, color: .systemOrange))
+        }
+
+        // Spend with no cap (LiteLLM key without max_budget): a plain line, no bar.
+        if let spend = account.spend {
+            menu.addItem(info("   " + spend.line, size: 11, color: .labelColor))
+            addRefreshIssue(for: account)
+            return
         }
 
         // A team at all zeros has nothing to show; collapse to one line, details in the tooltip.

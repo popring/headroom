@@ -35,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 /// `--dump` / `--dump --refresh`: no UI, print parsed results to the terminal.
 /// For verifying the data layer and debugging "the numbers in the menu look wrong".
+/// Prints how the config resolved plus any `error:` / `warning:` lines, and exits 1 when
+/// there's a config error so an agent's verify step fails loudly.
 func runDump(refresh: Bool) -> Never {
     if refresh {
         let targets = ProviderRegistry.readAllAccounts().filter(\.isLoggedIn)
@@ -42,7 +44,7 @@ func runDump(refresh: Bool) -> Never {
         let semaphore = DispatchSemaphore(value: 0)
         ProviderRegistry.refresh(targets) { results in
             for account in targets {
-                let name = account.label
+                let name = "\(account.displayName) [\(account.key)]"
                 switch results[account.key] {
                 case .updated:            print("  ✓ \(name) " + L("已更新", "updated"))
                 case .notYet(let age):    print("  · \(name) " + String(format: L("窗口内重复调用，仍是 %@的", "still within refresh window, data from %@"), Fmt.ago(age)))
@@ -62,7 +64,13 @@ func runDump(refresh: Bool) -> Never {
         print("")
     }
 
-    for account in ProviderRegistry.readAllAccounts() {
+    let accounts = ProviderRegistry.readAllAccounts()
+    let check = ConfigCheck.run(accounts: accounts)
+    check.resolution.forEach { print($0) }
+    check.findings.forEach { print($0.line) }
+    print("")
+
+    for account in accounts {
         guard account.isLoggedIn else {
             print("\(account.label): \(account.error ?? L("未登录", "not logged in"))")
             continue
@@ -84,6 +92,7 @@ func runDump(refresh: Bool) -> Never {
                          mark, Fmt.bar(w.percent), Int(w.percent.rounded()),
                          w.displayName, Fmt.until(w.resetsAt)))
         }
+        if let spend = account.spend { print("  \(spend.line)") }
         if let e = account.extraUsage {
             let amounts = e.isCredits
                 ? String(format: "%g / %g credits", e.used, e.limit)
@@ -92,7 +101,7 @@ func runDump(refresh: Bool) -> Never {
         }
         print("")
     }
-    exit(0)
+    exit(check.findings.contains(where: \.isError) ? 1 : 0)
 }
 
 Settings.migrateFromLegacyName()
