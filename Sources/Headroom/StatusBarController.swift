@@ -210,8 +210,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             ($0.tightestWindow?.percent ?? -1) < ($1.tightestWindow?.percent ?? -1)
         }
         let window = owner?.tightestWindow
-        statusItem.button?.toolTip = pinned.map { "\(L("已固定：", "Pinned: "))\($0.displayName)" }
-            ?? followedAccount.map { "\(L("跟随：", "Following: "))\($0.displayName)" }
+        // No toolTip on the status button: this runs on every watcher reload, and re-setting a
+        // status item's toolTip while it's showing leaves the bubble stuck on screen. The menu
+        // already marks the pinned (✓) and followed (–) account.
 
         let name = owner.map(barName) ?? "Headroom"
         let text: String
