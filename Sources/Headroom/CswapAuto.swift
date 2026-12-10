@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// Keeps `cswap auto` running as a child process while the menu toggle is on.
 ///
@@ -130,6 +130,40 @@ enum CswapAuto {
 
     private static var backupRoot: URL { AppHome.url.appendingPathComponent(".claude-swap-backup") }
     static var isInstalled: Bool { FileManager.default.fileExists(atPath: backupRoot.path) }
+
+    // MARK: - Install help (shown where auto-switch would be, when cswap isn't set up)
+
+    private static let installCommand = "uv tool install claude-swap && cswap add"
+    private static let homepage = URL(string: "https://github.com/realiti4/claude-swap")!
+
+    /// Auto-switching is cswap's job, not ours; without it the feature has nothing to run,
+    /// so say what to install instead of leaving a missing menu item or a greyed-out field.
+    static func showInstallHelp() {
+        let alert = NSAlert()
+        alert.messageText = L("自动切号需要 cswap", "Auto-switch needs cswap")
+        alert.informativeText = L(
+            "Headroom 的多号额度和自动切号都由 claude-swap（cswap）负责。在终端跑：\n\n"
+                + "uv tool install claude-swap\ncswap add\n\n"
+                + "没有 uv 就用 pipx install claude-swap。cswap add 录入当前登录的号，"
+                + "每登录一个号跑一次。装好后 Headroom 下次刷新会自动发现，不用重启。",
+            "Headroom leaves multi-account usage and auto-switching to claude-swap (cswap). In a terminal, run:\n\n"
+                + "uv tool install claude-swap\ncswap add\n\n"
+                + "No uv? Use pipx install claude-swap. cswap add registers the account you're logged in with; "
+                + "run it once per account. Headroom picks it up on the next refresh, no restart needed.")
+        alert.addButton(withTitle: L("复制安装命令", "Copy Install Command"))
+        alert.addButton(withTitle: L("打开 cswap 主页", "Open cswap Homepage"))
+        alert.addButton(withTitle: L("好", "OK"))
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(installCommand, forType: .string)
+        case .alertSecondButtonReturn:
+            NSWorkspace.shared.open(homepage)
+        default:
+            break
+        }
+    }
 
     private static var autoSettings: [String: Any]? {
         let data = try? Data(contentsOf: backupRoot.appendingPathComponent("settings.json"))

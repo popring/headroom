@@ -29,6 +29,8 @@ final class SettingsWindowController: NSWindowController {
     // cswap auto-switch settings; stored in cswap's own settings.json (see CswapAuto.Config).
     private let autoThresholdField = NSTextField()
     private let autoThresholdStepper = NSStepper()
+    private var autoThresholdRow: NSView!
+    private var cswapInstallRow: NSView!   // replaces the threshold row while cswap isn't set up
     // Not in config.json: the system's login-item list is the source of truth (the user
     // can also toggle it in System Settings), so the checkbox reads/writes SMAppService directly.
     private let launchAtLoginCheck = NSButton(checkboxWithTitle: L("开机时自动启动", "Launch at login"),
@@ -130,6 +132,17 @@ final class SettingsWindowController: NSWindowController {
                          "%, switch when 5h / 7d / any per-model limit (e.g. Fable) reaches it")),
         ])
         thresholdRow.orientation = .horizontal
+        autoThresholdRow = thresholdRow
+
+        let installHelp = NSButton(title: L("如何安装…", "How to Install…"),
+                                   target: self, action: #selector(cswapInstallClicked))
+        installHelp.controlSize = .small
+        let installRow = NSStackView(views: [
+            smallLabel(L("自动切号由 cswap 负责，还没装", "Auto-switch is run by cswap, which isn't set up")),
+            installHelp,
+        ])
+        installRow.orientation = .horizontal
+        cswapInstallRow = installRow
 
         let addTeam = NSButton(title: L("添加 Claude team…", "Add Claude Team…"),
                                target: self, action: #selector(addTeamClicked))
@@ -198,7 +211,7 @@ final class SettingsWindowController: NSWindowController {
             [gridLabel(L("网关地址", "Gateway URL")), baseURLField],
             [gridLabel(L("网关 API Key", "Gateway API Key")), apiKeyRow],
             [gridLabel(L("轮询间隔", "Poll Interval")), pollRow],
-            [gridLabel(L("切号阈值", "Switch At")), thresholdRow],
+            [gridLabel(L("切号阈值", "Switch At")), NSStackView(views: [thresholdRow, installRow])],
             [gridLabel(L("界面语言", "Language")), languagePopup],
             [gridLabel(L("开机自启", "Startup")), launchAtLoginCheck],
         ])
@@ -312,8 +325,8 @@ final class SettingsWindowController: NSWindowController {
         launchAtLoginCheck.isEnabled = Bundle.main.bundleIdentifier != nil
         autoThresholdField.integerValue = CswapAuto.threshold
         autoThresholdStepper.integerValue = CswapAuto.threshold
-        autoThresholdField.isEnabled = CswapAuto.isInstalled
-        autoThresholdStepper.isEnabled = CswapAuto.isInstalled
+        autoThresholdRow.isHidden = !CswapAuto.isInstalled
+        cswapInstallRow.isHidden = CswapAuto.isInstalled
         litellmToggled()
     }
 
@@ -581,6 +594,10 @@ final class SettingsWindowController: NSWindowController {
                 }
             }
         }
+    }
+
+    @objc private func cswapInstallClicked() {
+        CswapAuto.showInstallHelp()
     }
 
     @objc private func revealClicked() {

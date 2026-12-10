@@ -363,6 +363,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                                  "Runs cswap auto in the background. Threshold and watched models"
                                      + " live in cswap, e.g. cswap config set autoswitch.model Fable")
             menu.addItem(autoItem)
+        } else if !CswapAuto.isInstalled {
+            let installItem = NSMenuItem(title: L("额度快满时自动切号（需要先装 cswap）…",
+                                                  "Auto-switch near limits (needs cswap)…"),
+                                         action: #selector(installCswapClicked), keyEquivalent: "")
+            installItem.target = self
+            menu.addItem(installItem)
         }
 
         menu.addItem(.separator())
@@ -609,6 +615,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func autoSwitchClicked() {
         CswapAuto.enabled.toggle()
+    }
+
+    @objc private func installCswapClicked() {
+        CswapAuto.showInstallHelp()
     }
 
     @objc private func followClicked() {
