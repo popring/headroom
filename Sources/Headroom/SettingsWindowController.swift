@@ -653,6 +653,13 @@ private final class GatewayKeyRow: NSStackView {
         secureField.placeholderString = "sk-…"
         plainField.placeholderString = "sk-…"
         self.apiKey = apiKey
+        // A plain NSTextField wraps by default and breaks after the hyphen in "sk-", hiding
+        // the rest of the key on an invisible second line. Keep it one scrolling line.
+        for field in [nameField, plainField] {
+            field.usesSingleLineMode = true
+            field.cell?.wraps = false
+            field.cell?.isScrollable = true
+        }
         for button in [toggle, removeButton] {
             button.bezelStyle = .inline
             button.isBordered = false
@@ -665,8 +672,8 @@ private final class GatewayKeyRow: NSStackView {
                                      accessibilityDescription: L("删除这个 key", "Remove this key"))
         removeButton.toolTip = L("删除这个 key", "Remove this key")
         nameField.widthAnchor.constraint(equalToConstant: 90).isActive = true
-        secureField.widthAnchor.constraint(equalToConstant: 160).isActive = true
-        plainField.widthAnchor.constraint(equalToConstant: 160).isActive = true
+        secureField.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        plainField.widthAnchor.constraint(equalToConstant: 220).isActive = true
         [nameField, secureField, plainField, toggle, removeButton].forEach(addArrangedSubview)
         setRevealed(false)                  // always start masked
     }
