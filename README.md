@@ -39,7 +39,7 @@ Launch at login: Settings panel → Startup (or System Settings → General → 
 
 ## Configuration
 
-Menu → **Settings…** (⌘,) opens the panel: source toggles, LiteLLM gateway URL and API key, poll interval, UI language, and **one-click Add Claude Team**. Changes apply immediately, no restart.
+Menu → **Settings…** (⌘,) opens the panel: source toggles, LiteLLM gateway URL and API keys, poll interval, UI language, and **one-click Add Claude Team**. Changes apply immediately, no restart.
 
 Behind the panel sits `~/.config/headroom/config.json` (respects `XDG_CONFIG_HOME`; auto-generated on first run with `0600` permissions). Hand-editing works too — **changes apply on save** (the file is watched; nothing to click):
 
@@ -52,24 +52,39 @@ Behind the panel sits `~/.config/headroom/config.json` (respects `XDG_CONFIG_HOM
     "claude-code": { "enabled": true },
     "claude-swap": { "enabled": true },
     "codex":       { "enabled": true },
-    "litellm":     { "enabled": false, "baseURL": "", "apiKey": "" }
+    "litellm": {
+      "enabled": true,
+      "baseURL": "https://gateway.example.com",
+      "keys": [
+        { "name": "work", "apiKey": "sk-…" },
+        { "name": "eng",  "apiKey": "sk-…" }
+      ]
+    }
   }
 }
 ```
 
-Set `enabled` to `false` to hide a source entirely (it won't even be refreshed). `aliases` renames accounts in the menu and menu bar — handy for hiding emails or org names; keys are the `[...]` tags printed by `--dump`, and cswap slots also pick up `cswap alias`. `language` accepts `auto` (follow system) / `zh` / `en`. `pollMinutes` has a floor of 5 — see "Two design trade-offs" below.
+Set `enabled` to `false` to hide a source entirely (it won't even be refreshed). `aliases` renames accounts in the menu and menu bar — handy for hiding emails or org names; keys are the `[...]` tags printed by `--dump`, and cswap slots also pick up `cswap alias`. `language` accepts `auto` (follow system) / `zh` / `en`. LiteLLM `keys` lists every key on the one gateway, each shown as its own row; `name` is optional (without it the row uses the gateway's `key_alias`, then `…` plus the last 4 chars). Each key's account key is `litellm:<id>`, where `<id>` is the key's last 4 chars (`-2`, `-3` if two collide), so renaming doesn't break an alias or a pin. A single top-level `apiKey` (the older form) still works; Settings → Save rewrites it as `keys`. `pollMinutes` has a floor of 5 — see "Two design trade-offs" below.
 
-### Let an AI configure it
+### Let an AI configure and troubleshoot it
 
 The config is one JSON file that applies on save, so hand the job to Claude Code / Codex or any agent. Send it this along with what you want:
 
 ```
 Headroom's config lives at ~/.config/headroom/config.json (respects XDG_CONFIG_HOME); fields are in the README's "Configuration" section.
-Edit the file directly; it applies automatically, no restart. Verify with: "/Applications/Headroom.app/Contents/MacOS/Headroom" --dump
-I want: <e.g. disable Codex, enable LiteLLM at https://…, key from env LITELLM_API_KEY, poll every 10 minutes>
+Loop until clean: edit the file → run "/Applications/Headroom.app/Contents/MacOS/Headroom" --dump --refresh
+→ read the lines starting with error: / warning: → fix → run again. It applies automatically, no restart.
+I want: <e.g. add a second LiteLLM key named eng, disable Codex, poll every 10 minutes>
 ```
 
-`--dump` runs without UI and only reads local state, so the agent can check its own work.
+`--dump` runs without UI, so the agent checks its own work. Before the accounts it prints:
+
+- `Config: <path> (parsed)`, or `(didn't parse; …)` with the JSON error's line and column. A file that doesn't parse runs on defaults, and the Settings panel refuses to save over it.
+- How LiteLLM resolved: which source won (config `keys` / legacy `apiKey` / env / `~/.zshrc`), the gateway, and each key as `[litellm:<id>]  <name>  …<last 4>`. When a source shows nothing, look here first.
+- `error:` lines (the exit code is then 1): a `keys` entry without `apiKey`, `keys` not a list, an empty or non-http(s) `baseURL`.
+- `warning:` lines: duplicate keys, an `aliases` entry or pinned account that matches no account, leftovers from an older version.
+
+The menu also shows the first config error as one orange line.
 
 ## How each source works
 
@@ -123,7 +138,9 @@ On a 401 (expired token) the app runs `codex doctor` once — it exchanges the r
 
 `GET {baseURL}/key/info` returns the key's `spend` / `max_budget` / `budget_duration` / `budget_reset_at` — how much you've spent this cycle, the cap, and when it resets. This is LiteLLM's public API, not a private endpoint, so this source is the most stable of the bunch.
 
-Config resolution order: config file → environment variables `LITELLM_BASE_URL` / `LITELLM_API_KEY` → the matching `export` lines in your shell config.
+Each key in `keys` is its own row in the LITELLM group, all on the one `baseURL`. A key without `max_budget` has no percentage to show, so its row reads `$0.12 spent this 30d period · resets in 4d`.
+
+Config resolution order: config file `keys` (or the legacy single `apiKey`) → environment variables `LITELLM_BASE_URL` / `LITELLM_API_KEY` → the matching `export` lines in your shell config. Env and shell config give one key and apply only when the config file has none.
 
 That last fallback isn't laziness — an `.app` launched from Finder **doesn't inherit shell environment variables**; without it, env-var-only setups would silently see nothing.
 

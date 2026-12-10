@@ -39,7 +39,7 @@
 
 ## 配置
 
-菜单 → **设置…**（⌘,）打开配置面板：来源开关、LiteLLM 网关地址与 API Key、轮询间隔、界面语言，以及**一键添加 Claude team**。保存立刻生效，不用重启。
+菜单 → **设置…**（⌘,）打开配置面板：来源开关、LiteLLM 网关地址与多个 API Key、轮询间隔、界面语言，以及**一键添加 Claude team**。保存立刻生效，不用重启。
 
 面板背后就是 `~/.config/headroom/config.json`（尊重 `XDG_CONFIG_HOME`；首次运行自动生成，权限 `0600`），喜欢手改 JSON 依然可以，**保存即生效**（文件有监听，不用点任何东西）：
 
@@ -52,24 +52,39 @@
     "claude-code": { "enabled": true },
     "claude-swap": { "enabled": true },
     "codex":       { "enabled": true },
-    "litellm":     { "enabled": false, "baseURL": "", "apiKey": "" }
+    "litellm": {
+      "enabled": true,
+      "baseURL": "https://gateway.example.com",
+      "keys": [
+        { "name": "work", "apiKey": "sk-…" },
+        { "name": "eng",  "apiKey": "sk-…" }
+      ]
+    }
   }
 }
 ```
 
-不想看的来源把 `enabled` 改成 `false`，那一组会整个消失（连刷新都不会跑）。`language` 支持 `auto`（跟随系统）/ `zh` / `en`。`pollMinutes` 下限 5 分钟 —— 原因见下方「两个设计取舍」。`aliases` 给账号改显示名（菜单和菜单栏都生效，适合藏掉邮箱、组织名），key 是 `--dump` 输出里 `[...]` 中的那串；cswap 槽位也会读 `cswap alias`。
+不想看的来源把 `enabled` 改成 `false`，那一组会整个消失（连刷新都不会跑）。`language` 支持 `auto`（跟随系统）/ `zh` / `en`。LiteLLM 的 `keys` 列出同一个网关上的每个 key，每个 key 单独一行；`name` 可省（省了就用网关的 `key_alias`，再没有就显示 `…` 加末 4 位）。每个 key 的账号 key 是 `litellm:<id>`，`<id>` 是 key 的末 4 位（撞了就加 `-2`、`-3`），所以改名不影响 alias 和钉住。顶层单个 `apiKey`（旧写法）仍然有效，在设置面板点保存会改写成 `keys`。`pollMinutes` 下限 5 分钟 —— 原因见下方「两个设计取舍」。`aliases` 给账号改显示名（菜单和菜单栏都生效，适合藏掉邮箱、组织名），key 是 `--dump` 输出里 `[...]` 中的那串；cswap 槽位也会读 `cswap alias`。
 
-### 让 AI 帮你配置
+### 让 AI 帮你配置和排查
 
 配置就是一个 JSON 文件，保存即生效，所以把活交给 Claude Code / Codex 这类 agent 就行。把下面这段连同你的需求一起发给它：
 
 ```
-Headroom 的配置文件在 ~/.config/headroom/config.json（尊重 XDG_CONFIG_HOME），字段见本 README「配置」节；
-直接改文件，改完自动生效，不用重启；跑 "/Applications/Headroom.app/Contents/MacOS/Headroom" --dump 核对结果。
-我要：<例：关掉 Codex，打开 LiteLLM，网关地址 https://…，key 在环境变量 LITELLM_API_KEY，轮询 10 分钟>
+Headroom 的配置文件在 ~/.config/headroom/config.json（尊重 XDG_CONFIG_HOME），字段见本 README「配置」节。
+循环到干净为止：改文件 → 跑 "/Applications/Headroom.app/Contents/MacOS/Headroom" --dump --refresh
+→ 看 error: / warning: 开头的行 → 修 → 再跑。改完自动生效，不用重启。
+我要：<例：加第二个 LiteLLM key，名字叫 eng；关掉 Codex；轮询 10 分钟>
 ```
 
-`--dump` 不起 UI、只读本地，agent 自己就能验证改对没有。
+`--dump` 不起 UI，agent 自己就能验证。它在账号列表前先打印：
+
+- `配置：<路径>（已解析）`，或「解析失败」加 JSON 出错的行列。解析失败时按默认值运行，设置面板也拒绝覆盖保存。
+- LiteLLM 怎么解析的：哪个来源生效（配置 `keys` / 旧 `apiKey` / 环境变量 / `~/.zshrc`）、网关地址、每个 key 一行 `[litellm:<id>]  <名字>  …<末 4 位>`。某个来源什么都不显示时，先看这里。
+- `error:` 行（此时退出码为 1）：`keys` 里某项没有 `apiKey`、`keys` 不是列表、`baseURL` 为空或不是 http(s)。
+- `warning:` 行：重复的 key、匹配不到账号的 `aliases` 或钉住的账号、旧版本留下的东西。
+
+菜单顶上也会用一行橙字显示第一条配置错误。
 
 ## 各来源怎么工作
 
@@ -123,7 +138,9 @@ token 过期时（401）会自动跑一次 `codex doctor` —— 它用 refresh_
 
 `GET {baseURL}/key/info` 返回这个 key 的 `spend` / `max_budget` / `budget_duration` / `budget_reset_at` —— 也就是「这个周期你花了多少、上限多少、什么时候重置」。这是 LiteLLM 自己的公开接口，不是私有口，所以这条最稳。
 
-配置来源按优先级：配置文件 → 环境变量 `LITELLM_BASE_URL` / `LITELLM_API_KEY` → shell 配置里的对应 `export`。
+`keys` 里每个 key 在 LITELLM 分组里单独一行，共用一个 `baseURL`。没设 `max_budget` 的 key 没有百分比可算，那一行显示 `本周期（30d）已花 $0.12 · 重置 4天后`。
+
+配置来源按优先级：配置文件的 `keys`（或旧的单个 `apiKey`）→ 环境变量 `LITELLM_BASE_URL` / `LITELLM_API_KEY` → shell 配置里的对应 `export`。环境变量和 shell 配置只给一个 key，且只在配置文件里没有 key 时才用。
 
 最后一条不是偷懒 —— 从 Finder 启动的 `.app` **拿不到 shell 环境变量**，不兜这一层就等于没配。
 
