@@ -170,7 +170,9 @@ struct CodexProvider: UsageProvider {
     /// Derive a readable name from the window length (300 minutes → 5h, 10080 → 7d),
     /// falling back to primary/secondary when it can't be derived.
     private static func windowLabel(_ window: [String: Any], fallback: String) -> String {
-        guard let minutes = number(window["window_minutes"] ?? window["window_size_minutes"]),
+        let seconds = number(window["limit_window_seconds"])
+        guard let minutes = seconds.map({ $0 / 60 })
+                ?? number(window["window_minutes"] ?? window["window_size_minutes"]),
               minutes > 0 else { return fallback }
         if minutes < 60 { return "\(Int(minutes))m" }
         if minutes < 1440 { return "\(Int(minutes / 60))h" }
@@ -216,7 +218,8 @@ struct CodexProvider: UsageProvider {
         // crash outright over an unexpected shape.
         if let rate = json["rate_limit"] as? [String: Any] {
             let windows: [[String: Any]] = ["primary", "secondary"].compactMap { key in
-                guard let w = rate[key] as? [String: Any],
+                // The live endpoint names these `primary_window` / `secondary_window`.
+                guard let w = (rate["\(key)_window"] ?? rate[key]) as? [String: Any],
                       let pct = Self.number(w["used_percent"] ?? w["used_percentage"])
                 else { return nil }
 
