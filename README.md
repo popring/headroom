@@ -17,9 +17,10 @@ You subscribe to Claude Code and Codex, and your company hands you a gateway key
 ## Features
 
 - **Everything in one place**: Claude Code (multiple teams), every account managed by Claude Swap (cswap), Codex, and a self-hosted LiteLLM gateway — one menu covers them all
-- **Follows the account in use**: the menu bar number automatically tracks whichever account is active — switches from Claude Code CLI (incl. claude-swap) and Claude Desktop are picked up within seconds; you can also pin any account manually
-- **cswap compatible**: if you use [claude-swap](https://github.com/realiti4/claude-swap) (cswap), there is nothing to configure — the app reads its usage cache directly, every slot account shows up in the menu, and the currently active slot is marked. **Click an account to switch the CLI to it** (`cswap switch` under the hood; the menu bar follows). Credentials stay cswap's — the app only calls its commands
-- **Auto-switch near limits**: one menu toggle keeps `cswap auto` running, so once the account in use reaches the threshold on its 5h, 7d or any per-model window (e.g. Fable), it moves to the account with the most headroom — and tells you with a notification. The threshold is set in Settings → **Switch At** (default 90%). Without cswap, the menu and Settings show how to install it
+- **Follows the account in use**: pick the client you work in — Claude Desktop or the Claude Code CLI — and the menu bar number tracks the account that client is on: Desktop's current team, or the cswap slot. A switch is picked up within seconds; you can also pin any account manually
+- **cswap compatible**: if you use [claude-swap](https://github.com/realiti4/claude-swap) (cswap), there is nothing to configure — the app reads its usage cache directly, every slot account shows up in the menu, and the currently active slot is marked. With the client set to the CLI, **click an account to switch the CLI to it** (`cswap switch` under the hood; the menu bar follows). Credentials stay cswap's — the app only calls its commands
+- **Auto-switch near limits** (CLI client): one menu toggle keeps `cswap auto` running, so once the account in use reaches the threshold on its 5h, 7d or any per-model window (e.g. Fable), it moves to the account with the most headroom — and tells you with a notification. The threshold is set in Settings → **Switch At** (default 90%). Without cswap, the menu and Settings show how to install it
+- **Desktop sessions in every team**: Claude Desktop keeps a separate Code session list per team, so earlier sessions vanish when you switch. One menu toggle mirrors the current team's sessions into your other teams — they're already there when you arrive, with no Desktop restart
 - **Quota alerts**: a system notification fires when the account you're using approaches its limit — no more discovering it at 100%
 - **Always shows data age**: every reading is labeled with how long ago it was fetched, and anything older than 10 minutes is marked stale — better an honest "3m ago" than fake real-time
 - **Bilingual**: the UI follows your system language (English / Chinese) and can be forced either way in Settings
@@ -47,6 +48,8 @@ Behind the panel sits `~/.config/headroom/config.json` (respects `XDG_CONFIG_HOM
 {
   "pollMinutes": 20,
   "language": "auto",
+  "claudeClient": "desktop",
+  "syncDesktopSessions": false,
   "aliases": { "codex:codex": "work", "claude-swap:3": "eng" },
   "providers": {
     "claude-code": { "enabled": true },
@@ -64,7 +67,7 @@ Behind the panel sits `~/.config/headroom/config.json` (respects `XDG_CONFIG_HOM
 }
 ```
 
-Set `enabled` to `false` to hide a source entirely (it won't even be refreshed). `aliases` renames accounts in the menu and menu bar — handy for hiding emails or org names; keys are the `[...]` tags printed by `--dump`, and cswap slots also pick up `cswap alias`. `language` accepts `auto` (follow system) / `zh` / `en`. LiteLLM `keys` lists every key on the one gateway, each shown as its own row; `name` is optional (without it the row uses the gateway's `key_alias`, then `…` plus the last 4 chars). Each key's account key is `litellm:<id>`, where `<id>` is the key's last 4 chars (`-2`, `-3` if two collide), so renaming doesn't break an alias or a pin. A single top-level `apiKey` (the older form) still works; Settings → Save rewrites it as `keys`. `pollMinutes` has a floor of 5 — see "Two design trade-offs" below.
+Set `enabled` to `false` to hide a source entirely (it won't even be refreshed). `aliases` renames accounts in the menu and menu bar — handy for hiding emails or org names; keys are the `[...]` tags printed by `--dump`, and cswap slots also pick up `cswap alias`. `language` accepts `auto` (follow system) / `zh` / `en`. LiteLLM `keys` lists every key on the one gateway, each shown as its own row; `name` is optional (without it the row uses the gateway's `key_alias`, then `…` plus the last 4 chars). Each key's account key is `litellm:<id>`, where `<id>` is the key's last 4 chars (`-2`, `-3` if two collide), so renaming doesn't break an alias or a pin. A single top-level `apiKey` (the older form) still works; Settings → Save rewrites it as `keys`. `pollMinutes` has a floor of 5 — see "Two design trade-offs" below. `claudeClient` is `desktop` or `cli` — the menu's **I'm using** choice, see "Claude Desktop or the CLI" below; leave it out and cswap users get `cli`, everyone else with Claude Desktop signed in gets `desktop`. `syncDesktopSessions` turns session mirroring on (desktop client only).
 
 ### Let an AI configure and troubleshoot it
 
@@ -81,10 +84,28 @@ I want: <e.g. add a second LiteLLM key named eng, disable Codex, poll every 10 m
 
 - `Config: <path> (parsed)`, or `(didn't parse; …)` with the JSON error's line and column. A file that doesn't parse runs on defaults, and the Settings panel refuses to save over it.
 - How LiteLLM resolved: which source won (config `keys` / legacy `apiKey` / env / `~/.zshrc`), the gateway, and each key as `[litellm:<id>]  <name>  …<last 4>`. When a source shows nothing, look here first.
-- `error:` lines (the exit code is then 1): a `keys` entry without `apiKey`, `keys` not a list, an empty or non-http(s) `baseURL`.
-- `warning:` lines: duplicate keys, an `aliases` entry or pinned account that matches no account, leftovers from an older version.
+- `Claude client: …` (from config, or the automatic pick), `In use: …` (the account the menu bar follows) and `Session sync: …` (with what the next pass would copy).
+- `error:` lines (the exit code is then 1): a `keys` entry without `apiKey`, `keys` not a list, an empty or non-http(s) `baseURL`, a `claudeClient` that isn't `desktop` or `cli`.
+- `warning:` lines: duplicate keys, an `aliases` entry or pinned account that matches no account, `claudeClient: desktop` with no Desktop team to read, `syncDesktopSessions` on under the cli client, leftovers from an older version.
 
 The menu also shows the first config error as one orange line.
+
+## Claude Desktop or the CLI
+
+Claude Desktop and the Claude Code CLI keep separate logins: Desktop signs in per team inside the app, the CLI uses the login cswap swaps. So "the account in use" depends on which one you work in. Pick it under **I'm using** in the menu (or `claudeClient` in config.json):
+
+| | Claude Desktop | Claude Code CLI |
+|---|---|---|
+| Menu bar follows | the team Desktop is on | the cswap slot (without cswap: the default login) |
+| Clicking a cswap account | explains that the team is switched inside the app | switches to it (`cswap switch`) |
+| Near a limit | a notification naming the team with the most headroom | `cswap auto` switches for you |
+| Session mirroring | available | — |
+
+Desktop's team can only be switched inside the app — there is no supported way to do it from outside — so with the Desktop client Headroom follows and notifies, and never switches.
+
+**Session mirroring.** Desktop files Code session records per team (`~/Library/Application Support/Claude/claude-code-sessions/<account>/<team>/`) and lists only the current team's folder; the transcripts themselves are shared. With **Mirror Code sessions to other teams** on, Headroom copies the current team's records into your other teams' folders whenever they change. It writes only to the other teams, never the current one, so Desktop needs no restart. Archived sessions aren't copied (a copy that already exists still gets updated), deletions follow, and a copy newer than its source is left alone. `Headroom --session-sync` shows what a pass would do.
+
+Two caveats: this relies on Desktop's internal layout, which an app update may change — when the folders can't be found, the menu item says so instead of guessing. And connectors belong to a team, so a session continued in another team may ask you to pick them again.
 
 ## How each source works
 
@@ -154,7 +175,8 @@ This tool touches your credentials, so the boundaries are spelled out for easy a
 |---|---|---|
 | `~/.claude.json`, `~/.claude*/.claude.json` | Usage cache and account metadata, **no credentials** | Show Claude Code quota |
 | `~/.claude-swap-backup/cache/usage.json` etc. | Per-slot usage and org metadata written by claude-swap's own collector, **read-only** | Show cswap account quota |
-| `~/Library/Application Support/Claude/Local Storage/leveldb/*.log` | Regex-extracts only the `lastOrganization` org uuid; no other bytes parsed or stored | Real-time signal for the follow feature (Desktop side) |
+| `~/Library/Application Support/Claude/config.json` | Only `lastActiveOrgUuid` and `lastKnownAccountUuid` are taken. The file also holds Desktop's encrypted token cache, which is never used or stored | Which team Claude Desktop is on |
+| `~/Library/Application Support/Claude/claude-code-sessions/` | Desktop's Code session records (titles, folders, ids — no transcripts, no credentials). **Only with session mirroring on** | Mirror sessions across teams |
 | `~/.codex/auth.json` | **Contains the OAuth access token** | Used solely as the `Authorization` header to ChatGPT |
 | `~/.config/headroom/config.json` | The LiteLLM URL and key you entered | Query your own gateway |
 | Shell config (e.g. `~/.zshrc`) | Matches only the `LITELLM_BASE_URL` / `LITELLM_API_KEY` lines | Config fallback |
@@ -175,6 +197,7 @@ This tool touches your credentials, so the boundaries are spelled out for easy a
 
 - `~/.cache/headroom/*.json` — only the usage numbers it needs, **never any token**
 - `~/.config/headroom/config.json` — template generated on first run with `0600` permissions; loose permissions are tightened at startup
+- With session mirroring on: copies of session records in your **other** teams' folders under `claude-code-sessions/` — never the current team's
 
 **What it never does**: read browser data, upload anything, or modify your login state (`codex doctor` is the official refresh flow — identical to typing it yourself).
 
@@ -206,6 +229,9 @@ Push-style sources can return `.notSupported` from `refresh` — the UI labels i
 ```bash
 swift run Headroom --dump              # no UI, local reads only
 swift run Headroom --dump --refresh    # refresh first, then print
+swift run Headroom --dump-menu         # print the menu as text, nothing to click
+swift run Headroom --session-sync      # what a mirroring pass would do (--apply to do it)
+swift run Headroom --desktop-org       # log the team Claude Desktop is on, and each change
 ```
 
 For screenshots / testing, `HEADROOM_HOME=<dir>` redirects all local reads to a fake home directory, and `HEADROOM_DEMO=1` disables all network refreshes — feed it fixture data and run the real UI.

@@ -17,9 +17,10 @@
 ## 能做什么
 
 - **一处看全**：Claude Code（多个 team）、Claude Swap（cswap）的全部槽位账号、Codex、自建 LiteLLM 网关，一个菜单全覆盖
-- **跟随当前在用账号**：菜单栏数字自动跟随正在用的账号 —— Claude Code CLI（含 claude-swap 切换）和 Claude Desktop 的切换都秒级跟随；也可以手动固定住任意账号
-- **兼容 cswap**：装了 [claude-swap](https://github.com/realiti4/claude-swap)（cswap）的用户零配置 —— 直接读它的用量缓存，所有槽位账号自动出现在菜单里，当前切到的槽位带「在用」标记。**点一下账号就把 CLI 切过去**（底下就是 `cswap switch`，菜单栏跟着切）；凭证仍归 cswap 管，本应用只调它的命令
-- **额度快满自动切号**：菜单里一个开关让 `cswap auto` 常驻 —— 在用的号在 5h、7d 或任一单模型窗口（如 Fable）到阈值，就切到余量最多的号，并发通知告诉你；阈值在设置 →「切号阈值」里改（默认 90%）。没装 cswap 时，菜单和设置里会提示怎么装
+- **跟随当前在用账号**：在菜单里选你在用的客户端（Claude 桌面端 / 命令行），菜单栏数字就跟着那个客户端当前的账号 —— 桌面端是当前 team，命令行是 cswap 槽位；切换后几秒内跟上，也可以手动固定住任意账号
+- **兼容 cswap**：装了 [claude-swap](https://github.com/realiti4/claude-swap)（cswap）的用户零配置 —— 直接读它的用量缓存，所有槽位账号自动出现在菜单里，当前切到的槽位带「在用」标记。客户端选命令行时，**点一下账号就把 CLI 切过去**（底下就是 `cswap switch`，菜单栏跟着切）；凭证仍归 cswap 管，本应用只调它的命令
+- **额度快满自动切号**（命令行）：菜单里一个开关让 `cswap auto` 常驻 —— 在用的号在 5h、7d 或任一单模型窗口（如 Fable）到阈值，就切到余量最多的号，并发通知告诉你；阈值在设置 →「切号阈值」里改（默认 90%）。没装 cswap 时，菜单和设置里会提示怎么装
+- **桌面端会话跨 team 可见**：Claude 桌面端的 Code 会话列表按 team 分开存，切 team 后之前的会话就看不到了。菜单里一个开关，把当前 team 的会话镜像到你的其他 team，切过去时已经在了，不用重启桌面端
 - **额度告警**：正在用的账号快到上限时发系统通知，不用等到 100% 才发现
 - **永远知道数据多新**：每份数据都标注「多久之前取的」，超过 10 分钟标「已过期」—— 宁可让你看见「3 分钟前」，也不假装实时
 - **中英双语**：界面默认跟随系统语言，也可在设置里强制指定
@@ -47,6 +48,8 @@
 {
   "pollMinutes": 20,
   "language": "auto",
+  "claudeClient": "desktop",
+  "syncDesktopSessions": false,
   "aliases": { "codex:codex": "work", "claude-swap:3": "eng" },
   "providers": {
     "claude-code": { "enabled": true },
@@ -64,7 +67,7 @@
 }
 ```
 
-不想看的来源把 `enabled` 改成 `false`，那一组会整个消失（连刷新都不会跑）。`language` 支持 `auto`（跟随系统）/ `zh` / `en`。LiteLLM 的 `keys` 列出同一个网关上的每个 key，每个 key 单独一行；`name` 可省（省了就用网关的 `key_alias`，再没有就显示 `…` 加末 4 位）。每个 key 的账号 key 是 `litellm:<id>`，`<id>` 是 key 的末 4 位（撞了就加 `-2`、`-3`），所以改名不影响 alias 和钉住。顶层单个 `apiKey`（旧写法）仍然有效，在设置面板点保存会改写成 `keys`。`pollMinutes` 下限 5 分钟 —— 原因见下方「两个设计取舍」。`aliases` 给账号改显示名（菜单和菜单栏都生效，适合藏掉邮箱、组织名），key 是 `--dump` 输出里 `[...]` 中的那串；cswap 槽位也会读 `cswap alias`。
+不想看的来源把 `enabled` 改成 `false`，那一组会整个消失（连刷新都不会跑）。`language` 支持 `auto`（跟随系统）/ `zh` / `en`。LiteLLM 的 `keys` 列出同一个网关上的每个 key，每个 key 单独一行；`name` 可省（省了就用网关的 `key_alias`，再没有就显示 `…` 加末 4 位）。每个 key 的账号 key 是 `litellm:<id>`，`<id>` 是 key 的末 4 位（撞了就加 `-2`、`-3`），所以改名不影响 alias 和钉住。顶层单个 `apiKey`（旧写法）仍然有效，在设置面板点保存会改写成 `keys`。`pollMinutes` 下限 5 分钟 —— 原因见下方「两个设计取舍」。`claudeClient` 填 `desktop` 或 `cli`，就是菜单里的「我在用」，见下方「桌面端还是命令行」；不写的话，装了 cswap 的按 `cli`，其余登录过 Claude 桌面端的按 `desktop`。`syncDesktopSessions` 打开会话同步（只在桌面端客户端下运行）。`aliases` 给账号改显示名（菜单和菜单栏都生效，适合藏掉邮箱、组织名），key 是 `--dump` 输出里 `[...]` 中的那串；cswap 槽位也会读 `cswap alias`。
 
 ### 让 AI 帮你配置和排查
 
@@ -81,10 +84,28 @@ Headroom 的配置文件在 ~/.config/headroom/config.json（尊重 XDG_CONFIG_H
 
 - `配置：<路径>（已解析）`，或「解析失败」加 JSON 出错的行列。解析失败时按默认值运行，设置面板也拒绝覆盖保存。
 - LiteLLM 怎么解析的：哪个来源生效（配置 `keys` / 旧 `apiKey` / 环境变量 / `~/.zshrc`）、网关地址、每个 key 一行 `[litellm:<id>]  <名字>  …<末 4 位>`。某个来源什么都不显示时，先看这里。
-- `error:` 行（此时退出码为 1）：`keys` 里某项没有 `apiKey`、`keys` 不是列表、`baseURL` 为空或不是 http(s)。
-- `warning:` 行：重复的 key、匹配不到账号的 `aliases` 或钉住的账号、旧版本留下的东西。
+- `Claude 客户端：…`（来自配置还是自动判断）、`在用：…`（菜单栏跟着的账号）、`会话同步：…`（以及下一次会同步什么）。
+- `error:` 行（此时退出码为 1）：`keys` 里某项没有 `apiKey`、`keys` 不是列表、`baseURL` 为空或不是 http(s)、`claudeClient` 不是 `desktop` / `cli`。
+- `warning:` 行：重复的 key、匹配不到账号的 `aliases` 或钉住的账号、`claudeClient` 是 `desktop` 但读不到桌面端当前 team、`syncDesktopSessions` 开着但客户端是 cli、旧版本留下的东西。
 
 菜单顶上也会用一行橙字显示第一条配置错误。
+
+## 桌面端还是命令行
+
+Claude 桌面端和 Claude Code CLI 各有一份登录：桌面端在 app 里按 team 登录，命令行用的是 cswap 换的那份。所以「当前在用的账号」取决于你在用哪个。在菜单的「我在用」里选（或写 config.json 的 `claudeClient`）：
+
+| | Claude 桌面端 | 命令行（Claude Code CLI） |
+|---|---|---|
+| 菜单栏跟谁 | 桌面端当前的 team | cswap 当前槽位（没装 cswap 就是默认登录） |
+| 点 cswap 账号 | 提示去桌面端里切 | 切过去（`cswap switch`） |
+| 额度快满 | 发通知，告诉你余量最多的 team | `cswap auto` 自动切 |
+| 会话同步 | 可用 | — |
+
+桌面端的 team 只能在 app 里切，外部没有受支持的办法，所以选桌面端时 Headroom 只跟随和提醒，不替你切。
+
+**会话同步。** 桌面端的 Code 会话记录按 team 分目录存（`~/Library/Application Support/Claude/claude-code-sessions/<账号>/<team>/`），侧边栏只读当前 team 的目录；对话正文是共用的。打开「会话列表同步到其他 team」后，当前 team 的记录一有变化，Headroom 就复制到你其他 team 的目录。只往其他 team 写，不动当前 team，所以不用重启桌面端。已归档的不复制（已有的副本照样更新），删除会跟着删，副本比来源新就不覆盖。`Headroom --session-sync` 可以看一次同步会做什么。
+
+两点注意：这依赖桌面端内部的目录结构，app 升级后可能变 —— 找不到目录时菜单项会直接说明，不会乱猜。另外连接器是跟着 team 的，在别的 team 继续旧会话时可能要重新选一次。
 
 ## 各来源怎么工作
 
@@ -154,7 +175,8 @@ token 过期时（401）会自动跑一次 `codex doctor` —— 它用 refresh_
 |---|---|---|
 | `~/.claude.json`、`~/.claude*/.claude.json` | 用量缓存与账号元信息，**不含凭证** | 展示 Claude Code 额度 |
 | `~/.claude-swap-backup/cache/usage.json` 等 | claude-swap 自己的采集写入的各槽位用量与 org 元信息，**只读** | 展示 cswap 账号额度 |
-| `~/Library/Application Support/Claude/Local Storage/leveldb/*.log` | 只正则抓 `lastOrganization` 的 org uuid，其余字节不解析不存储 | 跟随功能（Desktop 侧）的实时信号 |
+| `~/Library/Application Support/Claude/config.json` | 只取 `lastActiveOrgUuid` 和 `lastKnownAccountUuid`。这个文件里还有桌面端加密过的 token 缓存，不使用、不存储 | 知道桌面端当前在哪个 team |
+| `~/Library/Application Support/Claude/claude-code-sessions/` | 桌面端的 Code 会话记录（标题、目录、id，不含对话正文和凭证），**仅在打开会话同步时** | 把会话镜像到其他 team |
 | `~/.codex/auth.json` | **含 OAuth access token** | 仅用作请求 ChatGPT 的 `Authorization` 头 |
 | `~/.config/headroom/config.json` | 你填的 LiteLLM 地址与 key | 请求你自己的网关 |
 | shell 配置（如 `~/.zshrc`） | 只匹配 `LITELLM_BASE_URL` / `LITELLM_API_KEY` 两行 | 配置回退 |
@@ -175,6 +197,7 @@ token 过期时（401）会自动跑一次 `codex doctor` —— 它用 refresh_
 
 - `~/.cache/headroom/*.json` —— 只落用得上的用量数字，**不含任何 token**
 - `~/.config/headroom/config.json` —— 首次运行生成模板，权限 `0600`；已存在但权限过松时启动会收紧
+- 打开会话同步时：往 `claude-code-sessions/` 下**其他** team 的目录写会话记录副本，从不写当前 team 的目录
 
 **不做的事**：不读浏览器数据、不上传任何东西、不改你的登录态（`codex doctor` 走官方刷新流程，和你自己敲一遍完全一样）。
 
@@ -206,6 +229,9 @@ struct FooProvider: UsageProvider {
 ```bash
 swift run Headroom --dump              # 不起 UI，只读本地
 swift run Headroom --dump --refresh    # 先刷新再打印
+swift run Headroom --dump-menu         # 把菜单打成文本，不用点
+swift run Headroom --session-sync      # 看一次会话同步会做什么（加 --apply 才真的同步）
+swift run Headroom --desktop-org       # 打印桌面端当前的 team，以及之后每次变化
 ```
 
 截图 / 测试可以用 `HEADROOM_HOME=<目录>` 把所有本地读取整体重定向到一个假家目录，
