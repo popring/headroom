@@ -37,6 +37,15 @@ struct LimitWindow {
         }
     }
 
+    /// For an account's one-line summary, where there's room for the number and little else.
+    var shortName: String {
+        switch kind {
+        case "weekly_all": return "7d"
+        case "weekly_scoped": return label.isEmpty ? displayName : label
+        default: return displayName
+        }
+    }
+
     /// Menu space is tight; keep names short.
     var displayName: String {
         switch kind {

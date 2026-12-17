@@ -179,14 +179,17 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return name.count > 14 ? name.prefix(13) + "…" : name
     }
 
+    /// The account the menu bar title shows: pinned or followed, else the tightest one.
+    private var barAccount: Account? {
+        pinnedOrFollowed ?? visibleAccounts.max {
+            ($0.tightestWindow?.percent ?? -1) < ($1.tightestWindow?.percent ?? -1)
+        }
+    }
+
     /// By default show the tightest window across all accounts; if pinned/followed, only that one.
     private func updateTitle() {
         // The pinned account may have logged out or been disabled in config; fall back to follow/auto.
-        let pinned = visibleAccounts.first { $0.key == pinnedKey }
-        let focused = pinned ?? followedAccount
-        let owner = focused ?? visibleAccounts.max {
-            ($0.tightestWindow?.percent ?? -1) < ($1.tightestWindow?.percent ?? -1)
-        }
+        let owner = barAccount
         let window = owner?.tightestWindow
         // No toolTip on the status button: this runs on every watcher reload, and re-setting a
         // status item's toolTip while it's showing leaves the bubble stuck on screen. The menu
@@ -270,6 +273,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             // Hierarchy: a separator between groups, the group title flush left in small
             // tracked caps, and everything in the group indented one level under it.
             let grouped = providers.count > 1
+            // A long menu runs off a laptop screen, so only the accounts being watched —
+            // the one in use and the one in the menu bar — get a row per window; the rest
+            // are one line each.
+            let inUse = inUseAccount
+            let expanded = Set([inUse?.key, barAccount?.key].compactMap { $0 })
+            let column = (shown.map { Self.nameWidth($0.displayName) }.max() ?? 0) + 14
             for (index, provider) in providers.enumerated() {
                 if grouped {
                     if index > 0 { menu.addItem(.separator()) }
@@ -277,7 +286,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 }
                 let firstRow = menu.numberOfItems
                 for account in shown where account.providerID == provider.id {
-                    addAccount(account)
+                    addAccount(account, expanded: expanded.contains(account.key), inUse: inUse, column: column)
                 }
                 if grouped {
                     menu.items[firstRow...].forEach { $0.indentationLevel = 1 }
@@ -307,10 +316,40 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         refreshItem.isEnabled = !isRefreshing
         menu.addItem(refreshItem)
 
+        // The switch for this lives in a submenu, so a failure has to be said out here.
+        if let problem = DesktopSessionSync.lastFailure {
+            let text = L("会话没在同步：", "Sessions aren't syncing: ") + problem
+            let item = info("⚠ " + (text.count > 90 ? text.prefix(89) + "…" : text), size: 11, color: .systemOrange)
+            item.toolTip = text
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+        menu.addItem(optionsItem())
+
+        let settingsItem = NSMenuItem(title: L("设置…", "Settings…"),
+                                      action: #selector(settingsClicked), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
+        menu.addItem(.separator())
+
+        let quit = NSMenuItem(title: L("退出 Headroom \(AppInfo.version)", "Quit Headroom \(AppInfo.version)"),
+                              action: #selector(quitClicked), keyEquivalent: "q")
+        quit.target = self
+        menu.addItem(quit)
+    }
+
+    /// What gets set once and left alone, behind one row: the client in use, follow, that
+    /// client's own switch, and the config reload. The row names the client, so the
+    /// current mode still reads without opening it.
+    private func optionsItem() -> NSMenuItem {
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        var title = L("选项", "Options")
+
         let client = ClaudeClient.current
         if accounts.contains(where: { $0.providerID.hasPrefix("claude-") }) || DesktopApp.state() != nil {
-            menu.addItem(.separator())
-            menu.addItem(sectionTitle(L("我在用", "I'm using")))
             let choices: [(ClaudeClient, String, String)] = [
                 (.desktop, L("Claude 桌面端", "Claude Desktop"),
                  L("跟随桌面端当前的 team。team 只能在桌面端里切，额度快满时发通知告诉你切到哪个。",
@@ -321,15 +360,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                    "Follows the cswap slot (or the default login without cswap). Click an account to"
                        + " switch to it; auto-switch near limits is available.")),
             ]
-            for (choice, title, tip) in choices {
-                let item = NSMenuItem(title: title, action: #selector(clientClicked(_:)), keyEquivalent: "")
+            for (choice, name, tip) in choices {
+                let item = NSMenuItem(title: name, action: #selector(clientClicked(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = choice.rawValue
                 item.state = choice == client ? .on : .off
                 item.toolTip = tip
-                item.indentationLevel = 1
-                menu.addItem(item)
+                submenu.addItem(item)
+                if choice == client { title = L("我在用：\(name)", "I'm using: \(name)") }
             }
+            submenu.addItem(.separator())
         }
 
         let followItem = NSMenuItem(title: L("跟随当前在用账号", "Follow the account in use"),
@@ -339,18 +379,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         followItem.toolTip = L("菜单栏自动固定到「我在用」那个客户端当前的账号，切换后几秒内跟上。手动固定的账号优先。",
                                "Pins the menu bar to the account the client picked under \"I'm using\" is on;"
                                    + " follows a switch within seconds. A manually pinned account takes priority.")
-        menu.addItem(followItem)
+        submenu.addItem(followItem)
 
         if client == .desktop {
             // Desktop's team can't be switched from outside, so auto-switch has nothing to
             // offer here; session mirroring is the Desktop-only counterpart.
             if DesktopApp.state() != nil {
-                var title = L("会话列表同步到其他 team", "Mirror Code sessions to other teams")
-                if DesktopSessionSync.enabled, let problem = DesktopSessionSync.lastFailure {
-                    title += L("（没在同步：\(problem)）", " (not syncing: \(problem))")
-                }
-                let syncItem = NSMenuItem(title: title, action: #selector(sessionSyncClicked),
-                                          keyEquivalent: "")
+                let syncItem = NSMenuItem(title: L("会话列表同步到其他 team", "Mirror Code sessions to other teams"),
+                                          action: #selector(sessionSyncClicked), keyEquivalent: "")
                 syncItem.target = self
                 syncItem.state = DesktopSessionSync.enabled ? .on : .off
                 syncItem.toolTip = L("桌面端的 Code 会话列表按 team 分开存，切 team 后看不到之前的会话。"
@@ -361,14 +397,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                                          + " session records into your other teams, ready when you get there. It only"
                                          + " writes to the other teams, never the current one, so Desktop needs no"
                                          + " restart. Archived sessions aren't copied; deletions follow.")
-                menu.addItem(syncItem)
+                submenu.addItem(syncItem)
             }
         } else if accounts.contains(where: { $0.providerID == "claude-swap" }) {
-            var title = L("额度快满时自动切号", "Auto-switch near limits")
+            var autoTitle = L("额度快满时自动切号", "Auto-switch near limits")
             if CswapAuto.enabled, CswapAuto.runningElsewhere {
-                title += L("（已有其他 cswap 在管）", " (another cswap is handling it)")
+                autoTitle += L("（已有其他 cswap 在管）", " (another cswap is handling it)")
             }
-            let autoItem = NSMenuItem(title: title, action: #selector(autoSwitchClicked),
+            let autoItem = NSMenuItem(title: autoTitle, action: #selector(autoSwitchClicked),
                                       keyEquivalent: "")
             autoItem.target = self
             autoItem.state = CswapAuto.enabled ? .on : .off
@@ -376,120 +412,141 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                                      + "例：cswap config set autoswitch.model Fable",
                                  "Runs cswap auto in the background. Threshold and watched models"
                                      + " live in cswap, e.g. cswap config set autoswitch.model Fable")
-            menu.addItem(autoItem)
+            submenu.addItem(autoItem)
         } else if !CswapAuto.isInstalled {
             let installItem = NSMenuItem(title: L("额度快满时自动切号（需要先装 cswap）…",
                                                   "Auto-switch near limits (needs cswap)…"),
                                          action: #selector(installCswapClicked), keyEquivalent: "")
             installItem.target = self
-            menu.addItem(installItem)
+            submenu.addItem(installItem)
         }
 
-        menu.addItem(.separator())
-
-        let settingsItem = NSMenuItem(title: L("设置…", "Settings…"),
-                                      action: #selector(settingsClicked), keyEquivalent: ",")
-        settingsItem.target = self
-        menu.addItem(settingsItem)
+        submenu.addItem(.separator())
 
         // Hand-editing the JSON is still supported (the panel only covers common options), so keep the reload entry.
         let reloadItem = NSMenuItem(title: L("重新加载配置", "Reload Config"),
                                     action: #selector(reloadConfigClicked), keyEquivalent: "l")
         reloadItem.target = self
         reloadItem.toolTip = Settings.path.path
-        menu.addItem(reloadItem)
+        submenu.addItem(reloadItem)
 
-        menu.addItem(.separator())
-
-        menu.addItem(info("Headroom \(AppInfo.version)", size: 11, color: .tertiaryLabelColor))
-
-        let quit = NSMenuItem(title: L("退出", "Quit"), action: #selector(quitClicked), keyEquivalent: "q")
-        quit.target = self
-        menu.addItem(quit)
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        item.isEnabled = true
+        return item
     }
 
-    private func addAccount(_ account: Account) {
-        // Header line; append the fallback quota to it to save a row.
-        var title = account.displayName
-        if let extra = account.extraUsage, extra.hasBuffer {
-            title += extra.isCredits
-                ? String(format: "   %g / %g credits", extra.used, extra.limit)
-                : String(format: "   $%.2f / $%.0f", extra.used, extra.limit)
+    private static let nameFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+
+    private static func nameWidth(_ name: String) -> CGFloat {
+        (name as NSString).size(withAttributes: [.font: nameFont]).width
+    }
+
+    private static func usageColor(_ percent: Double, normal: NSColor) -> NSColor {
+        percent >= 90 ? .systemRed : percent >= 70 ? .systemOrange : normal
+    }
+
+    /// One account: its name, with everything that fits beside it on the same row.
+    /// `expanded` adds a bar per window underneath; otherwise the windows are the
+    /// row's summary and their reset times move to the tooltip.
+    private func addAccount(_ account: Account, expanded: Bool, inUse: Account?, column: CGFloat) {
+        // Fixed order (5h → 7d overall → 7d per-model → budget), not by usage — an order
+        // that jumps around can't be compared across opens.
+        let windows = account.windows.sorted {
+            ($0.sortRank, $0.label) < ($1.sortRank, $1.label)
         }
+        let showBars = expanded && windows.count > 1 && account.spend == nil
+            && windows.contains { $0.percent > 0 }
+
+        var warning: String?
+        var summary: [(text: String, color: NSColor)] = []
+        var details: [String] = []
+
+        // A failed fetch with last-known numbers (cswap keeps them through a 429): usage
+        // only rises within a window, so they're a valid lower bound — show them, flagged.
+        if let error = account.error, !windows.isEmpty {
+            let note = error.contains("429") ? L("限流中", "rate-limited") : error
+            let full = "⚠ " + note + (account.cacheAge.map { " · " + L("数据 ", "data ") + Fmt.ago($0) } ?? "")
+            warning = showBars ? full : "⚠"
+            if !showBars { details.append(full) }
+        }
+
+        if let error = account.error, windows.isEmpty {
+            summary.append((error, .secondaryLabelColor))
+        } else if let spend = account.spend {
+            // Spend with no cap (LiteLLM key without max_budget): there's no percentage.
+            summary.append((spend.line, .secondaryLabelColor))
+        } else if !windows.contains(where: { $0.percent > 0 }) {
+            summary.append((L("未使用", "unused"), .tertiaryLabelColor))
+            details += windows.map { "\($0.displayName) 0% · \(L("重置 ", "resets "))\(Fmt.until($0.resetsAt))" }
+        } else if !showBars {
+            for window in windows {
+                let pct = Int(window.percent.rounded())
+                // Padded where rows of several windows sit under each other.
+                summary.append((String(format: windows.count > 1 ? "%@ %2d%%" : "%@ %d%%", window.shortName, pct),
+                                Self.usageColor(window.percent, normal: .secondaryLabelColor)))
+                details.append("\(window.displayName) \(pct)% · \(L("重置 ", "resets "))\(Fmt.until(window.resetsAt))")
+            }
+        }
+        if let extra = account.extraUsage, extra.hasBuffer {
+            summary.append((extra.isCredits
+                ? String(format: "%g / %g credits", extra.used, extra.limit)
+                : String(format: "$%.2f / $%.0f", extra.used, extra.limit), .secondaryLabelColor))
+        }
+
+        // Names end at a tab stop shared by every account, so the summaries line up.
+        let style = NSMutableParagraphStyle()
+        style.tabStops = [NSTextTab(textAlignment: .left, location: column)]
+        let small = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        let title = NSMutableAttributedString(
+            string: account.displayName,
+            attributes: [.font: Self.nameFont, .foregroundColor: NSColor.labelColor])
+        func append(_ text: String, _ color: NSColor) {
+            title.append(NSAttributedString(string: text, attributes: [.font: small, .foregroundColor: color]))
+        }
+        if warning != nil || !summary.isEmpty { append("\t", .labelColor) }
+        for (index, piece) in summary.enumerated() {
+            if index > 0 { append(" · ", .tertiaryLabelColor) }
+            append(piece.text, piece.color)
+        }
+        // After the numbers, so a flagged row's columns still line up with its neighbours'.
+        if let warning { append((summary.isEmpty ? "" : " ") + warning, .systemOrange) }
+        title.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: title.length))
+
         // Clicking the account name pins/unpins it to the menu bar (✓ = pinned, – = follow target).
-        let header = NSMenuItem(title: title, action: #selector(pinClicked(_:)),
+        let header = NSMenuItem(title: title.string, action: #selector(pinClicked(_:)),
                                 keyEquivalent: "")
         header.target = self
         header.representedObject = account.key
         header.state = account.key == pinnedKey ? .on
             : (pinnedKey == nil && account.key == followedAccount?.key ? .mixed : .off)
-        header.toolTip = followInUse
+        header.attributedTitle = title
+        header.isEnabled = true
+
+        var hint = followInUse
             ? L("点击后菜单栏只显示这个账号；再点一次恢复跟随",
                 "Click to show only this account in the menu bar; click again to undo (back to Follow)")
             : L("点击后菜单栏只显示这个账号；再点一次恢复自动",
                 "Click to show only this account in the menu bar; click again to undo (back to Auto)")
-        header.attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-                .foregroundColor: NSColor.labelColor,
-            ])
-        header.isEnabled = true
-        menu.addItem(header)
-
         if let slot = swapSlot(for: account) {
-            header.toolTip = ClaudeClient.current == .cli
+            hint = ClaudeClient.current == .cli
                 ? L("点击把 Claude Code CLI 切到这个号（cswap switch \(slot.localID)），菜单栏跟着切",
                     "Click to switch Claude Code CLI to this account (cswap switch \(slot.localID));"
                         + " the menu bar follows")
                 : L("桌面端的 team 要在桌面端里切，切过去菜单栏会跟着切",
                     "Switch teams inside Claude Desktop; the menu bar follows")
         }
+        header.toolTip = (details.isEmpty ? "" : details.joined(separator: "\n") + "\n\n") + hint
+        menu.addItem(header)
 
-        // A failed fetch with last-known numbers (cswap keeps them through a 429): usage
-        // only rises within a window, so they're a valid lower bound — show them, flagged.
-        if let error = account.error {
-            guard !account.windows.isEmpty else {
-                menu.addItem(info("   \(error)", size: 11))
-                addRefreshIssue(for: account)
-                return
+        if showBars {
+            for window in windows {
+                let mark = AccountSelection.isMarked(window, of: account, inUse: inUse) ? "●" : " "
+                let pct = String(format: "%3d%%", Int(window.percent.rounded()))
+                let line = "  \(mark) \(Fmt.bar(window.percent, width: 8)) \(pct)  \(window.displayName) · \(Fmt.until(window.resetsAt))"
+                menu.addItem(info(line, size: 11, mono: true,
+                                  color: Self.usageColor(window.percent, normal: .labelColor)))
             }
-            let note = error.contains("429") ? L("限流中", "rate-limited") : error
-            let age = account.cacheAge.map { " · " + L("数据 ", "data ") + Fmt.ago($0) } ?? ""
-            menu.addItem(info("   ⚠ \(note)\(age)", size: 11, color: .systemOrange))
-        }
-
-        // Spend with no cap (LiteLLM key without max_budget): a plain line, no bar.
-        if let spend = account.spend {
-            menu.addItem(info("   " + spend.line, size: 11, color: .labelColor))
-            addRefreshIssue(for: account)
-            return
-        }
-
-        // A team at all zeros has nothing to show; collapse to one line, details in the tooltip.
-        // Fixed order (5h → 7d overall → 7d per-model → budget), not by usage — an order
-        // that jumps around can't be compared across opens.
-        let windows = account.windows.sorted {
-            ($0.sortRank, $0.label) < ($1.sortRank, $1.label)
-        }
-        guard windows.contains(where: { $0.percent > 0 }) else {
-            let item = info("   " + L("未使用", "unused"), size: 11, color: .tertiaryLabelColor)
-            item.toolTip = windows
-                .map { "\($0.displayName) 0% · \(L("重置 ", "resets "))\(Fmt.until($0.resetsAt))" }
-                .joined(separator: "\n")
-            menu.addItem(item)
-            addRefreshIssue(for: account)
-            return
-        }
-
-        let inUse = inUseAccount
-        for window in windows {
-            let mark = AccountSelection.isMarked(window, of: account, inUse: inUse) ? "●" : " "
-            let pct = String(format: "%3d%%", Int(window.percent.rounded()))
-            let line = "  \(mark) \(Fmt.bar(window.percent, width: 8)) \(pct)  \(window.displayName) · \(Fmt.until(window.resetsAt))"
-            let color: NSColor = window.percent >= 90 ? .systemRed
-                : window.percent >= 70 ? .systemOrange : .labelColor
-            menu.addItem(info(line, size: 11, mono: true, color: color))
         }
 
         addRefreshIssue(for: account)
@@ -721,11 +778,18 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     func menuText() -> [String] {
         reload()
         rebuildMenu()
-        return menu.items.map { item in
-            if item.isSeparatorItem { return "  ────" }
-            let state = item.state == .on ? "✓" : item.state == .mixed ? "–" : item.action == nil ? "·" : " "
-            return "\(state) " + String(repeating: "  ", count: item.indentationLevel) + item.title
+        func lines(_ menu: NSMenu, depth: Int) -> [String] {
+            menu.items.flatMap { item -> [String] in
+                let indent = String(repeating: "  ", count: item.indentationLevel + depth * 2)
+                if item.isSeparatorItem { return ["  " + indent + "────"] }
+                let state = item.state == .on ? "✓" : item.state == .mixed ? "–"
+                    : item.action == nil && item.submenu == nil ? "·" : " "
+                let row = "\(state) " + indent + item.title.replacingOccurrences(of: "\t", with: "  │ ")
+                guard let submenu = item.submenu else { return [row] }
+                return [row + "  ▸"] + lines(submenu, depth: depth + 1)
+            }
         }
+        return lines(menu, depth: 0)
     }
 
     @objc private func quitClicked() { NSApp.terminate(nil) }
