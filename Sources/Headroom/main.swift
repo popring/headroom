@@ -68,7 +68,12 @@ func runDump(refresh: Bool) -> Never {
     let accounts = ProviderRegistry.readAllAccounts()
     let check = ConfigCheck.run(accounts: accounts)
     check.resolution.forEach { print($0) }
+    print(Settings.shared.followInUse
+        ? L("跟随在用账号：开", "Follow the account in use: on")
+        : L("跟随在用账号：关（菜单栏显示最紧的那个）", "Follow the account in use: off (the menu bar shows the tightest account)"))
     print(sessionSyncLine())
+    print(autoSwitchLine())
+    print(launchAtLoginLine())
     check.findings.forEach { print($0.line) }
     print("")
 
@@ -125,11 +130,68 @@ func sessionSyncLine() -> String {
     }
 }
 
+/// Where auto-switch stands. The engine lives in the menu bar app, so from here
+/// "running" means some `cswap auto` process exists.
+func autoSwitchLine() -> String {
+    guard CswapAuto.enabled else { return L("自动切号：关", "Auto-switch: off") }
+    let head = L("自动切号：开，阈值 \(CswapAuto.threshold)%", "Auto-switch: on, threshold \(CswapAuto.threshold)%")
+    guard CswapAuto.isInstalled else {
+        return head + L("，但没在跑（没装 cswap）", ", not running (cswap isn't installed)")
+    }
+    guard ClaudeClient.current == .cli else {
+        return head + L("，但没在跑（只在 cli 客户端下运行）", ", not running (cli client only)")
+    }
+    return head + (CswapAuto.runningElsewhere
+        ? L("，cswap auto 在跑", ", cswap auto is running")
+        : L("，cswap auto 没在跑（Headroom 没开？开着的话 60 秒内会自己拉起）",
+            ", cswap auto isn't running (is Headroom open? it starts one within 60 s)"))
+}
+
+/// The login item belongs to macOS (System Settings can change it too), so it is read
+/// from there rather than kept in config.json.
+func launchAtLoginLine() -> String {
+    guard Bundle.main.bundleIdentifier != nil else {
+        return L("开机自启：读不到（要用 .app 里的 Headroom 跑）", "Launch at login: unknown (run the Headroom inside the .app)")
+    }
+    switch SMAppService.mainApp.status {
+    case .enabled: return L("开机自启：开", "Launch at login: on")
+    case .requiresApproval:
+        return L("开机自启：等批准（系统设置 → 通用 → 登录项）", "Launch at login: waiting for approval (System Settings → General → Login Items)")
+    default: return L("开机自启：关", "Launch at login: off")
+    }
+}
+
 Settings.migrateFromLegacyName()
 
 let args = CommandLine.arguments
 if args.contains("--dump") {
     runDump(refresh: args.contains("--refresh") || args.contains("-r"))
+}
+
+/// `--launch-at-login on|off`: the Settings checkbox, as a command. Without a value it
+/// only reports.
+if let flag = args.firstIndex(of: "--launch-at-login") {
+    guard Bundle.main.bundleIdentifier != nil else {
+        print("error: " + L("要用 .app 里的可执行文件跑：<路径>/Headroom.app/Contents/MacOS/Headroom --launch-at-login on",
+                            "run the executable inside the app: <path>/Headroom.app/Contents/MacOS/Headroom --launch-at-login on"))
+        exit(1)
+    }
+    do {
+        switch args.dropFirst(flag + 1).first {
+        case "on": if SMAppService.mainApp.status != .enabled { try SMAppService.mainApp.register() }
+        case "off": if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
+        case nil: break
+        case let other?:
+            print("error: " + L("--launch-at-login 后面只能是 on 或 off，收到的是 \(other)",
+                                "--launch-at-login takes on or off, got \(other)"))
+            exit(1)
+        }
+    } catch {
+        print("error: \(error.localizedDescription)")
+        exit(1)
+    }
+    print(launchAtLoginLine())
+    exit(0)
 }
 
 /// `--session-sync`: one mirroring pass, toggle or not. Reports what it would do;

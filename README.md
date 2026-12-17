@@ -50,6 +50,8 @@ Behind the panel sits `~/.config/headroom/config.json` (respects `XDG_CONFIG_HOM
   "language": "auto",
   "claudeClient": "desktop",
   "syncDesktopSessions": false,
+  "followInUse": true,
+  "autoSwitch": false,
   "aliases": { "codex:codex": "work", "claude-swap:3": "eng" },
   "providers": {
     "claude-code": { "enabled": true },
@@ -67,7 +69,7 @@ Behind the panel sits `~/.config/headroom/config.json` (respects `XDG_CONFIG_HOM
 }
 ```
 
-Set `enabled` to `false` to hide a source entirely (it won't even be refreshed). `aliases` renames accounts in the menu and menu bar — handy for hiding emails or org names; keys are the `[...]` tags printed by `--dump`, and cswap slots also pick up `cswap alias`. `language` accepts `auto` (follow system) / `zh` / `en`. LiteLLM `keys` lists every key on the one gateway, each shown as its own row; `name` is optional (without it the row uses the gateway's `key_alias`, then `…` plus the last 4 chars). Each key's account key is `litellm:<id>`, where `<id>` is the key's last 4 chars (`-2`, `-3` if two collide), so renaming doesn't break an alias. A single top-level `apiKey` (the older form) still works; Settings → Save rewrites it as `keys`. `pollMinutes` has a floor of 5 — see "Two design trade-offs" below. `claudeClient` is `desktop` or `cli` — the menu's **I'm using** choice, see "Claude Desktop or the CLI" below; leave it out and cswap users get `cli`, everyone else with Claude Desktop signed in gets `desktop`. `syncDesktopSessions` turns session mirroring on (desktop client only).
+Set `enabled` to `false` to hide a source entirely (it won't even be refreshed). `aliases` renames accounts in the menu and menu bar — handy for hiding emails or org names; keys are the `[...]` tags printed by `--dump`, and cswap slots also pick up `cswap alias`. `language` accepts `auto` (follow system) / `zh` / `en`. LiteLLM `keys` lists every key on the one gateway, each shown as its own row; `name` is optional (without it the row uses the gateway's `key_alias`, then `…` plus the last 4 chars). Each key's account key is `litellm:<id>`, where `<id>` is the key's last 4 chars (`-2`, `-3` if two collide), so renaming doesn't break an alias. A single top-level `apiKey` (the older form) still works; Settings → Save rewrites it as `keys`. `pollMinutes` has a floor of 5 — see "Two design trade-offs" below. `claudeClient` is `desktop` or `cli` — the menu's **I'm using** choice, see "Claude Desktop or the CLI" below; leave it out and cswap users get `cli`, everyone else with Claude Desktop signed in gets `desktop`. `syncDesktopSessions` turns session mirroring on (desktop client only). `followInUse` (default `true`) makes the menu bar show the account in use; `false` shows the tightest account instead. `autoSwitch` keeps `cswap auto` running (cli client only). These four are the switches in the menu — clicking one writes the same key.
 
 ### Let an AI configure and troubleshoot it
 
@@ -80,13 +82,30 @@ Loop until clean: edit the file → run "/Applications/Headroom.app/Contents/Mac
 I want: <e.g. add a second LiteLLM key named eng, disable Codex, poll every 10 minutes>
 ```
 
+Everything the menu and the Settings panel can change, an agent can change too:
+
+| To change | An agent does |
+|---|---|
+| Sources on / off, LiteLLM gateway and keys, poll interval, language, display names | `providers.*`, `pollMinutes`, `language`, `aliases` in config.json |
+| Which client is in use (**I'm using**) | `"claudeClient": "desktop"` or `"cli"` |
+| Follow the account in use | `"followInUse": true` / `false` |
+| Mirror Desktop sessions to other teams | `"syncDesktopSessions": true` / `false` |
+| Auto-switch near limits | `"autoSwitch": true` / `false` |
+| Auto-switch threshold, watched models | `cswap config set autoswitch.threshold 85`, `cswap config set autoswitch.model Fable` — a running Headroom restarts its `cswap auto` with the new values |
+| Launch at login | `Headroom --launch-at-login on` / `off` (it's a macOS login item, so it isn't in config.json) |
+| Add a Claude team | create `~/.claude-<name>`, then log in once with `CLAUDE_CONFIG_DIR=~/.claude-<name> claude` — the login itself needs you in a browser |
+| Switch the CLI's account | `cswap switch <slot>` (what clicking an account does) |
+
+The one thing nothing can do from outside is switch Claude Desktop's team — that only happens inside the app.
+
 `--dump` runs without UI, so the agent checks its own work. Before the accounts it prints:
 
 - `Config: <path> (parsed)`, or `(didn't parse; …)` with the JSON error's line and column. A file that doesn't parse runs on defaults, and the Settings panel refuses to save over it.
 - How LiteLLM resolved: which source won (config `keys` / legacy `apiKey` / env / `~/.zshrc`), the gateway, and each key as `[litellm:<id>]  <name>  …<last 4>`. When a source shows nothing, look here first.
-- `Claude client: …` (from config, or the automatic pick), `In use: …` (the account the menu bar follows) and `Session sync: …` (with what the next pass would copy).
-- `error:` lines (the exit code is then 1): a `keys` entry without `apiKey`, `keys` not a list, an empty or non-http(s) `baseURL`, a `claudeClient` that isn't `desktop` or `cli`.
-- `warning:` lines: duplicate keys, an `aliases` entry that matches no account, a pin left over from before 0.10.0, `claudeClient: desktop` with no Desktop team to read, `syncDesktopSessions` on under the cli client, leftovers from an older version.
+- `Claude client: …` (from config, or the automatic pick) and `In use: …` (the account the menu bar follows).
+- One line per switch, saying whether it is on and whether it is actually running: `Follow the account in use: …`, `Session sync: …` (with what the next pass would copy), `Auto-switch: …` (with the threshold), `Launch at login: …`.
+- `error:` lines (the exit code is then 1): a `keys` entry without `apiKey`, `keys` not a list, an empty or non-http(s) `baseURL`, a `claudeClient` that isn't `desktop` or `cli`, a top-level key with the wrong type (`"autoSwitch": "yes"`).
+- `warning:` lines: duplicate keys, an `aliases` entry that matches no account, a pin left over from before 0.10.0, `claudeClient: desktop` with no Desktop team to read, a top-level key nothing reads (usually a typo), leftovers from an older version.
 
 The menu also shows the first config error as one orange line.
 
@@ -232,6 +251,7 @@ swift run Headroom --dump --refresh    # refresh first, then print
 swift run Headroom --dump-menu         # print the menu as text, nothing to click
 swift run Headroom --session-sync      # what a mirroring pass would do (--apply to do it)
 swift run Headroom --desktop-org       # log the team Claude Desktop is on, and each change
+"/Applications/Headroom.app/Contents/MacOS/Headroom" --launch-at-login   # report the login item; add on / off to change it
 ```
 
 For screenshots / testing, `HEADROOM_HOME=<dir>` redirects all local reads to a fake home directory, and `HEADROOM_DEMO=1` disables all network refreshes — feed it fixture data and run the real UI.

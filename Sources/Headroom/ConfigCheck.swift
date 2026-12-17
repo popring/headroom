@@ -53,10 +53,15 @@ enum ConfigCheck {
                 "claudeClient 是 desktop，但 \(DesktopApp.configFile.path) 里读不到当前 team（lastActiveOrgUuid）；跟随退回默认登录 ~/.claude.json。没装或没登录桌面端就改成 \"cli\"",
                 "claudeClient is desktop, but \(DesktopApp.configFile.path) has no current team (lastActiveOrgUuid); following falls back to the default login in ~/.claude.json. Without Claude Desktop signed in, set it to \"cli\"")))
         }
-        if settings.syncDesktopSessions, client != .desktop {
+        for wrong in settings.wrongTypes {
+            findings.append(Finding(isError: true, text: L(
+                "\(wrong.key) 的值类型不对，要的是 \(wrong.expected)；这一项现在按没写处理",
+                "\(wrong.key) has the wrong type; it must be \(wrong.expected). It is being treated as unset")))
+        }
+        for key in settings.unknownKeys {
             findings.append(Finding(isError: false, text: L(
-                "syncDesktopSessions 开着，但会话同步只在 claudeClient 为 desktop 时运行，现在没在同步",
-                "syncDesktopSessions is on, but session mirroring only runs when claudeClient is desktop; nothing is being mirrored")))
+                "config.json 里的 \(key) 没有任何地方读它（拼错了？）。顶层可用的键：pollMinutes、language、aliases、providers、claudeClient、syncDesktopSessions、followInUse、autoSwitch；自己的备注用 _ 开头",
+                "nothing reads \(key) in config.json (a typo?). Top-level keys: pollMinutes, language, aliases, providers, claudeClient, syncDesktopSessions, followInUse, autoSwitch; start your own notes with _")))
         }
         if let inUse = AccountSelection.inUse(among: accounts) {
             resolution.append(L("在用：\(inUse.displayName)  [\(inUse.key)]", "In use: \(inUse.displayName)  [\(inUse.key)]"))

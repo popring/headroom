@@ -40,6 +40,26 @@ struct Settings {
     var claudeClient: ClaudeClient? { claudeClientRaw.flatMap(ClaudeClient.init(rawValue:)) }
     /// Mirror Claude Desktop's Code sessions into the other teams (see `DesktopSessionSync`).
     var syncDesktopSessions = false
+    /// `followInUse` / `autoSwitch` as written; nil when unset.
+    var followInUseRaw: Bool?
+    var autoSwitchRaw: Bool?
+    /// Top-level keys nothing reads (a typo looks exactly like this), and known keys whose
+    /// value has the wrong type — both would otherwise be ignored without a word.
+    var unknownKeys: [String] = []
+    var wrongTypes: [(key: String, expected: String)] = []
+
+    /// The menu bar follows the account in use; on unless turned off. Until 0.10.0 the
+    /// menu kept this and auto-switch in UserDefaults, out of an agent's reach — those
+    /// values still apply while config.json doesn't say, so an upgrade changes nothing.
+    var followInUse: Bool {
+        if let followInUseRaw { return followInUseRaw }
+        let legacy = UserDefaults.standard
+        return legacy.object(forKey: "followDesktopTeam") == nil || legacy.bool(forKey: "followDesktopTeam")
+    }
+    /// Keep `cswap auto` running (cli client only, see `CswapAuto`).
+    var autoSwitch: Bool {
+        autoSwitchRaw ?? UserDefaults.standard.bool(forKey: "cswapAutoEnabled")
+    }
     /// Why config.json couldn't be used (unreadable / not JSON / not an object). The app
     /// then runs on defaults; `--dump` and the menu say so instead of looking unconfigured.
     var loadError: String?
@@ -97,13 +117,32 @@ struct Settings {
             }
         }
 
+        // What each top-level key must be. Keys starting with "_" are the user's notes.
+        let shapes: [(key: String, expected: String, fits: (Any) -> Bool)] = [
+            ("pollMinutes", "a whole number", { $0 is Int }),
+            ("language", "a string", { $0 is String }),
+            ("aliases", "an object of strings", { $0 is [String: String] }),
+            ("providers", "an object", { $0 is [String: Any] }),
+            ("claudeClient", "a string", { $0 is String }),
+            ("syncDesktopSessions", "true or false", { $0 is Bool }),
+            ("followInUse", "true or false", { $0 is Bool }),
+            ("autoSwitch", "true or false", { $0 is Bool }),
+        ]
+        let known = Set(shapes.map(\.key))
+
         return Settings(
             providers: providers,
             pollMinutes: max(1, root["pollMinutes"] as? Int ?? defaults.pollMinutes),
             language: root["language"] as? String ?? defaults.language,
             aliases: (root["aliases"] as? [String: String] ?? [:]).filter { !$0.value.isEmpty },
             claudeClientRaw: root["claudeClient"] as? String,
-            syncDesktopSessions: root["syncDesktopSessions"] as? Bool ?? false)
+            syncDesktopSessions: root["syncDesktopSessions"] as? Bool ?? false,
+            followInUseRaw: root["followInUse"] as? Bool,
+            autoSwitchRaw: root["autoSwitch"] as? Bool,
+            unknownKeys: root.keys.filter { !known.contains($0) && !$0.hasPrefix("_") }.sorted(),
+            wrongTypes: shapes.compactMap { shape in
+                root[shape.key].flatMap { shape.fits($0) ? nil : (shape.key, shape.expected) }
+            })
     }
 
     /// Default poll: 20 min. Opening the menu refreshes anyway, so background polling is a

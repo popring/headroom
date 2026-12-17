@@ -131,16 +131,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     // MARK: - Menu bar title
 
-    /// Follow mode: the menu bar shows the account in use; with none on show, or with
-    /// follow off, the tightest one. (The stored key predates the desktop / cli choice.)
+    /// Follow mode (`followInUse` in config.json): the menu bar shows the account in use;
+    /// with none on show, or with follow off, the tightest one.
     ///
     /// Why follow rather than always the tightest: once one team hits its limit and you
     /// move to another, the tightest is forever the maxed-out one and the title sticks
     /// at 100%. There is no manual pin — the detected account is the one to show.
-    private var followInUse: Bool {
-        get { UserDefaults.standard.object(forKey: "followDesktopTeam") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "followDesktopTeam") }
-    }
+    private var followInUse: Bool { Settings.shared.followInUse }
 
     /// The default dir's org; only used to notice a switch when nothing on show matches it.
     private var defaultLoginOrgKey: String? {
@@ -708,7 +705,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func autoSwitchClicked() {
-        CswapAuto.enabled.toggle()
+        writeSetting("autoSwitch", !CswapAuto.enabled)
     }
 
     @objc private func installCswapClicked() {
@@ -716,9 +713,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func followClicked() {
-        followInUse.toggle()
-        lastFollowTargetKey = followTargetKey
-        updateTitle()
+        writeSetting("followInUse", !followInUse)
     }
 
     @objc private func clientClicked(_ sender: NSMenuItem) {

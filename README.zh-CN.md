@@ -50,6 +50,8 @@
   "language": "auto",
   "claudeClient": "desktop",
   "syncDesktopSessions": false,
+  "followInUse": true,
+  "autoSwitch": false,
   "aliases": { "codex:codex": "work", "claude-swap:3": "eng" },
   "providers": {
     "claude-code": { "enabled": true },
@@ -67,7 +69,7 @@
 }
 ```
 
-不想看的来源把 `enabled` 改成 `false`，那一组会整个消失（连刷新都不会跑）。`language` 支持 `auto`（跟随系统）/ `zh` / `en`。LiteLLM 的 `keys` 列出同一个网关上的每个 key，每个 key 单独一行；`name` 可省（省了就用网关的 `key_alias`，再没有就显示 `…` 加末 4 位）。每个 key 的账号 key 是 `litellm:<id>`，`<id>` 是 key 的末 4 位（撞了就加 `-2`、`-3`），所以改名不影响 alias。顶层单个 `apiKey`（旧写法）仍然有效，在设置面板点保存会改写成 `keys`。`pollMinutes` 下限 5 分钟 —— 原因见下方「两个设计取舍」。`claudeClient` 填 `desktop` 或 `cli`，就是菜单里的「我在用」，见下方「桌面端还是命令行」；不写的话，装了 cswap 的按 `cli`，其余登录过 Claude 桌面端的按 `desktop`。`syncDesktopSessions` 打开会话同步（只在桌面端客户端下运行）。`aliases` 给账号改显示名（菜单和菜单栏都生效，适合藏掉邮箱、组织名），key 是 `--dump` 输出里 `[...]` 中的那串；cswap 槽位也会读 `cswap alias`。
+不想看的来源把 `enabled` 改成 `false`，那一组会整个消失（连刷新都不会跑）。`language` 支持 `auto`（跟随系统）/ `zh` / `en`。LiteLLM 的 `keys` 列出同一个网关上的每个 key，每个 key 单独一行；`name` 可省（省了就用网关的 `key_alias`，再没有就显示 `…` 加末 4 位）。每个 key 的账号 key 是 `litellm:<id>`，`<id>` 是 key 的末 4 位（撞了就加 `-2`、`-3`），所以改名不影响 alias。顶层单个 `apiKey`（旧写法）仍然有效，在设置面板点保存会改写成 `keys`。`pollMinutes` 下限 5 分钟 —— 原因见下方「两个设计取舍」。`claudeClient` 填 `desktop` 或 `cli`，就是菜单里的「我在用」，见下方「桌面端还是命令行」；不写的话，装了 cswap 的按 `cli`，其余登录过 Claude 桌面端的按 `desktop`。`syncDesktopSessions` 打开会话同步（只在桌面端客户端下运行）。`followInUse`（默认 `true`）让菜单栏显示在用的账号，`false` 则显示最紧的那个。`autoSwitch` 让 `cswap auto` 常驻（只在命令行客户端下运行）。这四项就是菜单里的开关，点菜单写的也是同一个键。`aliases` 给账号改显示名（菜单和菜单栏都生效，适合藏掉邮箱、组织名），key 是 `--dump` 输出里 `[...]` 中的那串；cswap 槽位也会读 `cswap alias`。
 
 ### 让 AI 帮你配置和排查
 
@@ -80,13 +82,30 @@ Headroom 的配置文件在 ~/.config/headroom/config.json（尊重 XDG_CONFIG_H
 我要：<例：加第二个 LiteLLM key，名字叫 eng；关掉 Codex；轮询 10 分钟>
 ```
 
+菜单和设置面板能改的，agent 都能改：
+
+| 要改什么 | agent 怎么做 |
+|---|---|
+| 来源开关、LiteLLM 网关和 key、轮询间隔、语言、显示名 | config.json 的 `providers.*`、`pollMinutes`、`language`、`aliases` |
+| 我在用哪个客户端 | `"claudeClient": "desktop"` 或 `"cli"` |
+| 跟随在用账号 | `"followInUse": true` / `false` |
+| 桌面端会话同步到其他 team | `"syncDesktopSessions": true` / `false` |
+| 额度快满自动切号 | `"autoSwitch": true` / `false` |
+| 切号阈值、要盯的模型 | `cswap config set autoswitch.threshold 85`、`cswap config set autoswitch.model Fable` —— 正在运行的 Headroom 会用新值重启它的 `cswap auto` |
+| 开机自启 | `Headroom --launch-at-login on` / `off`（这是 macOS 的登录项，所以不在 config.json 里） |
+| 加一个 Claude team | 建 `~/.claude-<名字>` 目录，再用 `CLAUDE_CONFIG_DIR=~/.claude-<名字> claude` 登录一次 —— 登录本身要你在浏览器里完成 |
+| 切命令行的号 | `cswap switch <槽位>`（点账号做的就是这个） |
+
+唯一从外面做不了的是切 Claude 桌面端的 team，那只能在 app 里切。
+
 `--dump` 不起 UI，agent 自己就能验证。它在账号列表前先打印：
 
 - `配置：<路径>（已解析）`，或「解析失败」加 JSON 出错的行列。解析失败时按默认值运行，设置面板也拒绝覆盖保存。
 - LiteLLM 怎么解析的：哪个来源生效（配置 `keys` / 旧 `apiKey` / 环境变量 / `~/.zshrc`）、网关地址、每个 key 一行 `[litellm:<id>]  <名字>  …<末 4 位>`。某个来源什么都不显示时，先看这里。
-- `Claude 客户端：…`（来自配置还是自动判断）、`在用：…`（菜单栏跟着的账号）、`会话同步：…`（以及下一次会同步什么）。
-- `error:` 行（此时退出码为 1）：`keys` 里某项没有 `apiKey`、`keys` 不是列表、`baseURL` 为空或不是 http(s)、`claudeClient` 不是 `desktop` / `cli`。
-- `warning:` 行：重复的 key、匹配不到账号的 `aliases`、0.10.0 之前留下的钉住设置、`claudeClient` 是 `desktop` 但读不到桌面端当前 team、`syncDesktopSessions` 开着但客户端是 cli、旧版本留下的东西。
+- `Claude 客户端：…`（来自配置还是自动判断）、`在用：…`（菜单栏跟着的账号）。
+- 每个开关一行，写明开没开、实际在不在跑：`跟随在用账号：…`、`会话同步：…`（以及下一次会同步什么）、`自动切号：…`（带阈值）、`开机自启：…`。
+- `error:` 行（此时退出码为 1）：`keys` 里某项没有 `apiKey`、`keys` 不是列表、`baseURL` 为空或不是 http(s)、`claudeClient` 不是 `desktop` / `cli`、顶层某个键的值类型不对（如 `"autoSwitch": "yes"`）。
+- `warning:` 行：重复的 key、匹配不到账号的 `aliases`、0.10.0 之前留下的钉住设置、`claudeClient` 是 `desktop` 但读不到桌面端当前 team、顶层有没人读的键（多半是拼错）、旧版本留下的东西。
 
 菜单顶上也会用一行橙字显示第一条配置错误。
 
@@ -232,6 +251,7 @@ swift run Headroom --dump --refresh    # 先刷新再打印
 swift run Headroom --dump-menu         # 把菜单打成文本，不用点
 swift run Headroom --session-sync      # 看一次会话同步会做什么（加 --apply 才真的同步）
 swift run Headroom --desktop-org       # 打印桌面端当前的 team，以及之后每次变化
+"/Applications/Headroom.app/Contents/MacOS/Headroom" --launch-at-login   # 看开机自启的状态；后面加 on / off 就是改
 ```
 
 截图 / 测试可以用 `HEADROOM_HOME=<目录>` 把所有本地读取整体重定向到一个假家目录，

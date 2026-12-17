@@ -12,13 +12,7 @@ import AppKit
 enum CswapAuto {
     private static var process: Process?
 
-    static var enabled: Bool {
-        get { UserDefaults.standard.bool(forKey: "cswapAutoEnabled") }
-        set {
-            UserDefaults.standard.set(newValue, forKey: "cswapAutoEnabled")
-            reconcile()
-        }
-    }
+    static var enabled: Bool { Settings.shared.autoSwitch }
 
     static var isRunning: Bool { process?.isRunning == true }
 
@@ -60,6 +54,26 @@ enum CswapAuto {
             DispatchQueue.main.asyncAfter(deadline: .now() + 60) { start() }
         }
         do { try proc.run(); process = proc } catch { process = nil }
+        startedWith = settingsSignature
+        watchSettings()
+    }
+
+    /// cswap reads its settings only at startup, so a threshold or model list changed
+    /// behind our back (`cswap config set …` in a terminal, or by an agent) would not
+    /// apply until the next launch. Restart the engine when they change.
+    private static var settingsWatcher: FileWatcher?
+    private static var startedWith: String?
+    private static var settingsSignature: String {
+        "\(threshold)|\(autoSettings?["model"] as? String ?? "")"
+    }
+
+    private static func watchSettings() {
+        guard settingsWatcher == nil else { return }
+        settingsWatcher = FileWatcher(path: backupRoot.appendingPathComponent("settings.json").path) {
+            guard isRunning, settingsSignature != startedWith else { return }
+            stop()
+            start()
+        }
     }
 
     // MARK: - Events → notifications
