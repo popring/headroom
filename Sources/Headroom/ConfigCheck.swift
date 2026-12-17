@@ -1,7 +1,7 @@
 import Foundation
 
 /// Config problems that would otherwise be silent: a config.json that doesn't parse,
-/// LiteLLM entries that resolve to nothing, aliases or a pin that match no account,
+/// LiteLLM entries that resolve to nothing, aliases that match no account, a leftover pin,
 /// a client choice that isn't one or has nothing to follow.
 /// `--dump` prints all of it and exits 1 on an error; the menu shows the first error.
 enum ConfigCheck {
@@ -76,10 +76,10 @@ enum ConfigCheck {
                 "aliases[\"\(alias)\"] 匹配不到任何账号；\(hint)",
                 "aliases[\"\(alias)\"] matches no account; \(hint)")))
         }
-        if let pinned = UserDefaults.standard.string(forKey: "pinnedAccountKey"), !keys.contains(pinned) {
+        if UserDefaults.standard.string(forKey: "pinnedAccountKey") != nil {
             findings.append(Finding(isError: false, text: L(
-                "菜单栏钉住的账号 \(pinned) 匹配不到任何账号，菜单栏已回到自动；在菜单里点账号名重新钉",
-                "the account pinned to the menu bar (\(pinned)) matches no account, so the menu bar is back on Auto; click an account name in the menu to pin again")))
+                "钉住账号的功能在 0.10.0 去掉了：菜单栏显示「我在用」那个客户端当前的账号，之前钉住的设置不再生效。清掉这条提示：defaults delete dev.popring.headroom pinnedAccountKey",
+                "pinning an account to the menu bar was removed in 0.10.0: the menu bar shows the account the client under \"I'm using\" is on, and the saved pin no longer applies. Clear this notice with: defaults delete dev.popring.headroom pinnedAccountKey")))
         }
         return (resolution, findings)
     }

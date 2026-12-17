@@ -72,7 +72,6 @@ func runDump(refresh: Bool) -> Never {
     check.findings.forEach { print($0.line) }
     print("")
 
-    let inUse = AccountSelection.inUse(among: accounts)
     for account in accounts {
         guard account.isLoggedIn else {
             print("\(account.label): \(account.error ?? L("未登录", "not logged in"))")
@@ -90,7 +89,7 @@ func runDump(refresh: Bool) -> Never {
         }
         if let error = account.error { print("  \(error)") }
         for w in account.windows.sorted(by: { ($0.sortRank, $0.label) < ($1.sortRank, $1.label) }) {
-            let mark = AccountSelection.isMarked(w, of: account, inUse: inUse) ? "●" : " "
+            let mark = w.isActive ? "●" : " "
             print(String(format: L("  %@ %@ %3d%%  %@ · 重置 %@", "  %@ %@ %3d%%  %@ · resets %@"),
                          mark, Fmt.bar(w.percent), Int(w.percent.rounded()),
                          w.displayName, Fmt.until(w.resetsAt)))

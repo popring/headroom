@@ -30,7 +30,7 @@ struct LiteLLMProvider: UsageProvider {
     /// One key on the gateway; each becomes its own account row.
     struct GatewayKey {
         /// Stable id derived from the key itself (last 4 chars, `-2`/`-3` on collision),
-        /// so account keys `litellm:<id>` used by aliases and pinning survive a rename.
+        /// so account keys `litellm:<id>` used by aliases survive a rename.
         let id: String
         let name: String?
         let apiKey: String

@@ -78,12 +78,4 @@ enum AccountSelection {
         guard let login = accounts.first(where: { $0.isDefaultDir && $0.isLoggedIn }) else { return nil }
         return shown.first { $0.sameOrg(as: login) }
     }
-
-    /// Whether a window row carries the ● "in use" dot. cswap's cache doesn't say which
-    /// slot is in use — that depends on the client — so its rows take the dot from
-    /// `inUse`; other sources mark their own windows.
-    static func isMarked(_ window: LimitWindow, of account: Account, inUse: Account?) -> Bool {
-        guard account.providerID == "claude-swap" else { return window.isActive }
-        return window.kind == "session" && account.key == inUse?.key
-    }
 }

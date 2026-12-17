@@ -280,7 +280,7 @@ struct Settings {
         }
 
         guard let old = UserDefaults(suiteName: "dev.popring.ai-usage-bar") else { return }
-        for key in ["pinnedAccountKey", "followDesktopTeam", "quotaAlertedKeys"]
+        for key in ["followDesktopTeam", "quotaAlertedKeys"]
         where UserDefaults.standard.object(forKey: key) == nil {
             if let value = old.object(forKey: key) { UserDefaults.standard.set(value, forKey: key) }
         }

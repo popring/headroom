@@ -104,6 +104,8 @@ struct Account {
 
     /// claude-swap only: whether this is the slot cswap is currently switched to.
     var isLiveSwapSlot = false
+    /// claude-swap only: when cswap next tries a slot it backed off from (after a 429).
+    var retryAt: Date?
     /// Short name: `aliases` in config.json, else (claude-swap) the `cswap alias`.
     var alias: String?
 
@@ -175,6 +177,13 @@ enum Fmt {
         if s < 3600 { return L("\(s / 60)分钟前", "\(s / 60)m ago") }
         if s < 86400 { return L("\(s / 3600)小时前", "\(s / 3600)h ago") }
         return L("\(s / 86400)天前", "\(s / 86400)d ago")
+    }
+
+    /// "12:30", local time.
+    static func clock(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
     }
 
     /// "4小时后" / "in 4h"

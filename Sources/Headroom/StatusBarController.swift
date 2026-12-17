@@ -123,7 +123,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
             self.reload()
             // Alert proactively when the team in use is nearly full; don't wait for the user to discover 100%.
-            QuotaAlert.check(focused: self.pinnedOrFollowed, all: self.visibleAccounts)
+            QuotaAlert.check(focused: self.followedAccount, all: self.visibleAccounts)
             // Update in place while the menu is open so the user isn't staring at stale numbers.
             if self.isMenuOpen { self.rebuildMenu() }
         }
@@ -131,19 +131,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     // MARK: - Menu bar title
 
-    /// Key of the pinned account; nil = auto (show the tightest one).
+    /// Follow mode: the menu bar shows the account in use; with none on show, or with
+    /// follow off, the tightest one. (The stored key predates the desktop / cli choice.)
     ///
-    /// Scenario: one team hits its limit and you switch to another team to keep working —
-    /// the "tightest" is forever the maxed-out one, so the title sticks at 100% and carries
-    /// no information. Clicking an account name in the menu pins the one in use.
-    private var pinnedKey: String? {
-        get { UserDefaults.standard.string(forKey: "pinnedAccountKey") }
-        set { UserDefaults.standard.set(newValue, forKey: "pinnedAccountKey") }
-    }
-
-    /// Follow mode: the menu bar auto-pins to the account in use. Manual pin beats follow;
-    /// with nothing in use on show, fall back to auto. (The stored key predates the
-    /// desktop / cli choice.)
+    /// Why follow rather than always the tightest: once one team hits its limit and you
+    /// move to another, the tightest is forever the maxed-out one and the title sticks
+    /// at 100%. There is no manual pin — the detected account is the one to show.
     private var followInUse: Bool {
         get { UserDefaults.standard.object(forKey: "followDesktopTeam") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "followDesktopTeam") }
@@ -160,11 +153,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     /// The account the menu bar tracks in follow mode.
     private var followedAccount: Account? { followInUse ? inUseAccount : nil }
 
-    /// The account in focus: manual pin first, then follow; nil = auto mode.
-    private var pinnedOrFollowed: Account? {
-        (visibleAccounts.first { $0.key == pinnedKey }) ?? followedAccount
-    }
-
     /// Menu bar label: the product (Claude / Codex / LiteLLM), or — when that product has
     /// several accounts on show — the account itself, so "which one am I on" reads at a glance.
     private func barName(_ account: Account) -> String {
@@ -179,21 +167,20 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return name.count > 14 ? name.prefix(13) + "…" : name
     }
 
-    /// The account the menu bar title shows: pinned or followed, else the tightest one.
+    /// The account the menu bar title shows: the followed one, else the tightest.
     private var barAccount: Account? {
-        pinnedOrFollowed ?? visibleAccounts.max {
+        followedAccount ?? visibleAccounts.max {
             ($0.tightestWindow?.percent ?? -1) < ($1.tightestWindow?.percent ?? -1)
         }
     }
 
-    /// By default show the tightest window across all accounts; if pinned/followed, only that one.
+    /// The title is the tightest window of `barAccount`.
     private func updateTitle() {
-        // The pinned account may have logged out or been disabled in config; fall back to follow/auto.
         let owner = barAccount
         let window = owner?.tightestWindow
         // No toolTip on the status button: this runs on every watcher reload, and re-setting a
         // status item's toolTip while it's showing leaves the bubble stuck on screen. The menu
-        // already marks the pinned (✓) and followed (–) account.
+        // already marks the account in use.
 
         let name = owner.map(barName) ?? "Headroom"
         let text: String
@@ -274,8 +261,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             // tracked caps, and everything in the group indented one level under it.
             let grouped = providers.count > 1
             // A long menu runs off a laptop screen, so only the accounts being watched —
-            // the one in use and the one in the menu bar — get a row per window; the rest
-            // are one line each.
+            // the one in use and the one in the menu bar (the same one, while following) —
+            // get a row per window; the rest are one line each.
             let inUse = inUseAccount
             let expanded = Set([inUse?.key, barAccount?.key].compactMap { $0 })
             let column = (shown.map { Self.nameWidth($0.displayName) }.max() ?? 0) + 14
@@ -376,9 +363,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                                     action: #selector(followClicked), keyEquivalent: "")
         followItem.target = self
         followItem.state = followInUse ? .on : .off
-        followItem.toolTip = L("菜单栏自动固定到「我在用」那个客户端当前的账号，切换后几秒内跟上。手动固定的账号优先。",
-                               "Pins the menu bar to the account the client picked under \"I'm using\" is on;"
-                                   + " follows a switch within seconds. A manually pinned account takes priority.")
+        followItem.toolTip = L("菜单栏显示「我在用」那个客户端当前的账号，切换后几秒内跟上。关掉则显示最紧的那个账号。",
+                               "The menu bar shows the account the client picked under \"I'm using\" is on, and"
+                                   + " follows a switch within seconds. Off, it shows the tightest account.")
         submenu.addItem(followItem)
 
         if client == .desktop {
@@ -437,6 +424,18 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private static let nameFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    /// Same size as the name — two sizes on one row read as two rows squeezed together —
+    /// with fixed-width digits so the numbers of neighbouring rows line up.
+    private static let summaryFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+
+    /// The menu's one mark: a dot beside the account in use.
+    private static let inUseDot: NSImage? = {
+        let image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 7, weight: .regular))
+        image?.isTemplate = true
+        return image
+    }()
+    private static let accountRow = NSUserInterfaceItemIdentifier("account")
 
     private static func nameWidth(_ name: String) -> CGFloat {
         (name as NSString).size(withAttributes: [.font: nameFont]).width
@@ -465,8 +464,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         // A failed fetch with last-known numbers (cswap keeps them through a 429): usage
         // only rises within a window, so they're a valid lower bound — show them, flagged.
         if let error = account.error, !windows.isEmpty {
-            let note = error.contains("429") ? L("限流中", "rate-limited") : error
-            let full = "⚠ " + note + (account.cacheAge.map { " · " + L("数据 ", "data ") + Fmt.ago($0) } ?? "")
+            var full = "⚠ " + (error.contains("429") ? L("限流中", "rate-limited") : error)
+            if let retry = account.retryAt, retry > Date() {
+                full += L("，\(Fmt.clock(retry)) 再试", " · retry at \(Fmt.clock(retry))")
+            } else if let age = account.cacheAge {
+                full += " · " + L("数据 ", "data ") + Fmt.ago(age)
+            }
             warning = showBars ? full : "⚠"
             if !showBars { details.append(full) }
         }
@@ -482,8 +485,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         } else if !showBars {
             for window in windows {
                 let pct = Int(window.percent.rounded())
-                // Padded where rows of several windows sit under each other.
-                summary.append((String(format: windows.count > 1 ? "%@ %2d%%" : "%@ %d%%", window.shortName, pct),
+                // Padded (a figure space is as wide as a digit) where rows of several
+                // windows sit under each other.
+                let pad = windows.count > 1 && pct < 10 ? "\u{2007}" : ""
+                summary.append(("\(window.shortName) \(pad)\(pct)%",
                                 Self.usageColor(window.percent, normal: .secondaryLabelColor)))
                 details.append("\(window.displayName) \(pct)% · \(L("重置 ", "resets "))\(Fmt.until(window.resetsAt))")
             }
@@ -497,12 +502,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         // Names end at a tab stop shared by every account, so the summaries line up.
         let style = NSMutableParagraphStyle()
         style.tabStops = [NSTextTab(textAlignment: .left, location: column)]
-        let small = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         let title = NSMutableAttributedString(
             string: account.displayName,
             attributes: [.font: Self.nameFont, .foregroundColor: NSColor.labelColor])
         func append(_ text: String, _ color: NSColor) {
-            title.append(NSAttributedString(string: text, attributes: [.font: small, .foregroundColor: color]))
+            title.append(NSAttributedString(string: text, attributes: [.font: Self.summaryFont, .foregroundColor: color]))
         }
         if warning != nil || !summary.isEmpty { append("\t", .labelColor) }
         for (index, piece) in summary.enumerated() {
@@ -513,37 +517,37 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         if let warning { append((summary.isEmpty ? "" : " ") + warning, .systemOrange) }
         title.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: title.length))
 
-        // Clicking the account name pins/unpins it to the menu bar (✓ = pinned, – = follow target).
-        let header = NSMenuItem(title: title.string, action: #selector(pinClicked(_:)),
+        // Only a row cswap stands behind does anything on click: switch the CLI to it, or
+        // (Desktop client) say where the team is switched.
+        let slot = swapSlot(for: account)
+        let header = NSMenuItem(title: title.string,
+                                action: slot == nil ? nil : #selector(accountClicked(_:)),
                                 keyEquivalent: "")
         header.target = self
         header.representedObject = account.key
-        header.state = account.key == pinnedKey ? .on
-            : (pinnedKey == nil && account.key == followedAccount?.key ? .mixed : .off)
+        header.identifier = Self.accountRow
+        header.onStateImage = Self.inUseDot
+        header.state = account.key == inUse?.key ? .on : .off
         header.attributedTitle = title
         header.isEnabled = true
 
-        var hint = followInUse
-            ? L("点击后菜单栏只显示这个账号；再点一次恢复跟随",
-                "Click to show only this account in the menu bar; click again to undo (back to Follow)")
-            : L("点击后菜单栏只显示这个账号；再点一次恢复自动",
-                "Click to show only this account in the menu bar; click again to undo (back to Auto)")
-        if let slot = swapSlot(for: account) {
-            hint = ClaudeClient.current == .cli
+        var tips = details
+        if let slot {
+            if !tips.isEmpty { tips.append("") }
+            tips.append(ClaudeClient.current == .cli
                 ? L("点击把 Claude Code CLI 切到这个号（cswap switch \(slot.localID)），菜单栏跟着切",
                     "Click to switch Claude Code CLI to this account (cswap switch \(slot.localID));"
                         + " the menu bar follows")
                 : L("桌面端的 team 要在桌面端里切，切过去菜单栏会跟着切",
-                    "Switch teams inside Claude Desktop; the menu bar follows")
+                    "Switch teams inside Claude Desktop; the menu bar follows"))
         }
-        header.toolTip = (details.isEmpty ? "" : details.joined(separator: "\n") + "\n\n") + hint
+        header.toolTip = tips.isEmpty ? nil : tips.joined(separator: "\n")
         menu.addItem(header)
 
         if showBars {
             for window in windows {
-                let mark = AccountSelection.isMarked(window, of: account, inUse: inUse) ? "●" : " "
                 let pct = String(format: "%3d%%", Int(window.percent.rounded()))
-                let line = "  \(mark) \(Fmt.bar(window.percent, width: 8)) \(pct)  \(window.displayName) · \(Fmt.until(window.resetsAt))"
+                let line = "    \(Fmt.bar(window.percent, width: 8)) \(pct)  \(window.displayName) · \(Fmt.until(window.resetsAt))"
                 menu.addItem(info(line, size: 11, mono: true,
                                   color: Self.usageColor(window.percent, normal: .labelColor)))
             }
@@ -658,27 +662,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return accounts.first { $0.providerID == "claude-swap" && $0.sameOrg(as: account) }
     }
 
-    /// Clicking an account makes it the one the menu bar shows. If cswap manages it, that
-    /// means switching the CLI to it — follow then picks the switch up from sequence.json.
-    /// Accounts nothing can switch to (Codex, gateway, a team with no slot) get pinned.
-    @objc private func pinClicked(_ sender: NSMenuItem) {
+    /// Clicking an account cswap manages switches the CLI to it — follow then picks the
+    /// switch up from sequence.json. Desktop's team can't be switched from here, so with
+    /// that client the click says where to switch instead of doing nothing.
+    @objc private func accountClicked(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String,
-              let account = accounts.first(where: { $0.key == key }) else { return }
-        guard let slot = swapSlot(for: account) else {
-            pinnedKey = pinnedKey == key ? nil : key
-            updateTitle()
-            return
-        }
-        // Desktop's team can't be switched from here. With follow on, a pin would only
-        // look like a switch that didn't happen — say where to switch instead.
+              let account = accounts.first(where: { $0.key == key }),
+              let slot = swapSlot(for: account) else { return }
         if ClaudeClient.current == .desktop {
-            guard followInUse else {
-                pinnedKey = pinnedKey == key ? nil : key
-                updateTitle()
-                return
-            }
-            pinnedKey = nil
-            updateTitle()
             if account.key == inUseAccount?.key {
                 showAlert(.informational, L("已经在这个 team", "Already on This Team"),
                           L("Claude 桌面端现在就在 \(account.displayName)，不用切",
@@ -693,9 +684,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             }
             return
         }
-        // Let follow show it; with follow off, pin it so the click still lands.
-        pinnedKey = followInUse ? nil : key
-        updateTitle()
         guard !slot.isLiveSwapSlot else {
             showAlert(.informational, L("已经在用这个号", "Already on This Account"),
                       L("Claude Code CLI 现在就在 \(slot.displayName)（cswap 槽位 \(slot.localID)），不用切",
@@ -773,8 +761,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         refresh()
     }
 
-    /// The menu as text, one line per item (`--dump-menu`): ✓ on, – follow target,
-    /// `·` a row with no action. For checking the menu without clicking it.
+    /// The menu as text, one line per item (`--dump-menu`): ● the account in use, ✓ a
+    /// switch that's on, `·` a row with no action. For checking the menu without clicking it.
     func menuText() -> [String] {
         reload()
         rebuildMenu()
@@ -782,7 +770,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             menu.items.flatMap { item -> [String] in
                 let indent = String(repeating: "  ", count: item.indentationLevel + depth * 2)
                 if item.isSeparatorItem { return ["  " + indent + "────"] }
-                let state = item.state == .on ? "✓" : item.state == .mixed ? "–"
+                let state = item.state == .on ? (item.identifier == Self.accountRow ? "●" : "✓")
                     : item.action == nil && item.submenu == nil ? "·" : " "
                 let row = "\(state) " + indent + item.title.replacingOccurrences(of: "\t", with: "  │ ")
                 guard let submenu = item.submenu else { return [row] }

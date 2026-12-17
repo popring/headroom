@@ -18,8 +18,8 @@ enum QuotaAlert {
     /// window resets.
     private static let alertedKey = "quotaAlertedKeys"
 
-    /// Call after a refresh completes. `focused` = the account in use (followed or
-    /// pinned); nil means check everyone's tightest — only over-threshold ones alert anyway.
+    /// Call after a refresh completes. `focused` = the account in use (when following);
+    /// nil means check everyone's tightest — only over-threshold ones alert anyway.
     static func check(focused: Account?, all: [Account]) {
         // Under plain `swift run` (no bundle) UNUserNotificationCenter crashes; skip.
         guard Bundle.main.bundleIdentifier != nil else { return }

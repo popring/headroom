@@ -55,6 +55,7 @@ struct ClaudeSwapProvider: UsageProvider {
                 }
                 if let err = raw["lastError"] as? String, !err.isEmpty {
                     account.error = err
+                    account.retryAt = (raw["backoffUntil"] as? Double).map { Date(timeIntervalSince1970: $0) }
                 }
                 return account
             }
@@ -91,7 +92,7 @@ struct ClaudeSwapProvider: UsageProvider {
     // MARK: - Parsing details
 
     /// usage.json window fields → unified LimitWindow. Never active here: which slot is
-    /// in use depends on the client (see `AccountSelection.isMarked`).
+    /// in use depends on the client (see `AccountSelection.inUse`).
     private static func parseWindows(_ good: [String: Any]) -> [LimitWindow] {
         var windows: [LimitWindow] = []
         if let w = good["five_hour"] as? [String: Any] {

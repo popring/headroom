@@ -17,7 +17,7 @@
 ## 能做什么
 
 - **一处看全**：Claude Code（多个 team）、Claude Swap（cswap）的全部槽位账号、Codex、自建 LiteLLM 网关，一个菜单全覆盖
-- **跟随当前在用账号**：在菜单里选你在用的客户端（Claude 桌面端 / 命令行），菜单栏数字就跟着那个客户端当前的账号 —— 桌面端是当前 team，命令行是 cswap 槽位；切换后几秒内跟上，也可以手动固定住任意账号
+- **跟随当前在用账号**：在菜单里选你在用的客户端（Claude 桌面端 / 命令行），菜单栏数字就跟着那个客户端当前的账号 —— 桌面端是当前 team，命令行是 cswap 槽位；切换后几秒内跟上
 - **兼容 cswap**：装了 [claude-swap](https://github.com/realiti4/claude-swap)（cswap）的用户零配置 —— 直接读它的用量缓存，所有槽位账号自动出现在菜单里，当前切到的槽位带「在用」标记。客户端选命令行时，**点一下账号就把 CLI 切过去**（底下就是 `cswap switch`，菜单栏跟着切）；凭证仍归 cswap 管，本应用只调它的命令
 - **额度快满自动切号**（命令行）：菜单里一个开关让 `cswap auto` 常驻 —— 在用的号在 5h、7d 或任一单模型窗口（如 Fable）到阈值，就切到余量最多的号，并发通知告诉你；阈值在设置 →「切号阈值」里改（默认 90%）。没装 cswap 时，菜单和设置里会提示怎么装
 - **桌面端会话跨 team 可见**：Claude 桌面端的 Code 会话列表按 team 分开存，切 team 后之前的会话就看不到了。菜单里一个开关，把当前 team 的会话镜像到你的其他 team，切过去时已经在了，不用重启桌面端
@@ -67,7 +67,7 @@
 }
 ```
 
-不想看的来源把 `enabled` 改成 `false`，那一组会整个消失（连刷新都不会跑）。`language` 支持 `auto`（跟随系统）/ `zh` / `en`。LiteLLM 的 `keys` 列出同一个网关上的每个 key，每个 key 单独一行；`name` 可省（省了就用网关的 `key_alias`，再没有就显示 `…` 加末 4 位）。每个 key 的账号 key 是 `litellm:<id>`，`<id>` 是 key 的末 4 位（撞了就加 `-2`、`-3`），所以改名不影响 alias 和钉住。顶层单个 `apiKey`（旧写法）仍然有效，在设置面板点保存会改写成 `keys`。`pollMinutes` 下限 5 分钟 —— 原因见下方「两个设计取舍」。`claudeClient` 填 `desktop` 或 `cli`，就是菜单里的「我在用」，见下方「桌面端还是命令行」；不写的话，装了 cswap 的按 `cli`，其余登录过 Claude 桌面端的按 `desktop`。`syncDesktopSessions` 打开会话同步（只在桌面端客户端下运行）。`aliases` 给账号改显示名（菜单和菜单栏都生效，适合藏掉邮箱、组织名），key 是 `--dump` 输出里 `[...]` 中的那串；cswap 槽位也会读 `cswap alias`。
+不想看的来源把 `enabled` 改成 `false`，那一组会整个消失（连刷新都不会跑）。`language` 支持 `auto`（跟随系统）/ `zh` / `en`。LiteLLM 的 `keys` 列出同一个网关上的每个 key，每个 key 单独一行；`name` 可省（省了就用网关的 `key_alias`，再没有就显示 `…` 加末 4 位）。每个 key 的账号 key 是 `litellm:<id>`，`<id>` 是 key 的末 4 位（撞了就加 `-2`、`-3`），所以改名不影响 alias。顶层单个 `apiKey`（旧写法）仍然有效，在设置面板点保存会改写成 `keys`。`pollMinutes` 下限 5 分钟 —— 原因见下方「两个设计取舍」。`claudeClient` 填 `desktop` 或 `cli`，就是菜单里的「我在用」，见下方「桌面端还是命令行」；不写的话，装了 cswap 的按 `cli`，其余登录过 Claude 桌面端的按 `desktop`。`syncDesktopSessions` 打开会话同步（只在桌面端客户端下运行）。`aliases` 给账号改显示名（菜单和菜单栏都生效，适合藏掉邮箱、组织名），key 是 `--dump` 输出里 `[...]` 中的那串；cswap 槽位也会读 `cswap alias`。
 
 ### 让 AI 帮你配置和排查
 
@@ -86,7 +86,7 @@ Headroom 的配置文件在 ~/.config/headroom/config.json（尊重 XDG_CONFIG_H
 - LiteLLM 怎么解析的：哪个来源生效（配置 `keys` / 旧 `apiKey` / 环境变量 / `~/.zshrc`）、网关地址、每个 key 一行 `[litellm:<id>]  <名字>  …<末 4 位>`。某个来源什么都不显示时，先看这里。
 - `Claude 客户端：…`（来自配置还是自动判断）、`在用：…`（菜单栏跟着的账号）、`会话同步：…`（以及下一次会同步什么）。
 - `error:` 行（此时退出码为 1）：`keys` 里某项没有 `apiKey`、`keys` 不是列表、`baseURL` 为空或不是 http(s)、`claudeClient` 不是 `desktop` / `cli`。
-- `warning:` 行：重复的 key、匹配不到账号的 `aliases` 或钉住的账号、`claudeClient` 是 `desktop` 但读不到桌面端当前 team、`syncDesktopSessions` 开着但客户端是 cli、旧版本留下的东西。
+- `warning:` 行：重复的 key、匹配不到账号的 `aliases`、0.10.0 之前留下的钉住设置、`claudeClient` 是 `desktop` 但读不到桌面端当前 team、`syncDesktopSessions` 开着但客户端是 cli、旧版本留下的东西。
 
 菜单顶上也会用一行橙字显示第一条配置错误。
 
