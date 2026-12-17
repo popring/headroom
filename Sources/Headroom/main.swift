@@ -12,12 +12,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         controller = StatusBarController()
         enableLaunchAtLoginOnFirstRun()
-        CswapAuto.start()
+        ClaudeClient.applyFeatures()
     }
 
     /// A child process outlives its parent unless told otherwise.
     func applicationWillTerminate(_ notification: Notification) {
         CswapAuto.stop()
+        DesktopSessionSync.stop()
     }
 
     /// Launch at login defaults to on — once. After that the Settings checkbox / System
@@ -67,9 +68,11 @@ func runDump(refresh: Bool) -> Never {
     let accounts = ProviderRegistry.readAllAccounts()
     let check = ConfigCheck.run(accounts: accounts)
     check.resolution.forEach { print($0) }
+    print(sessionSyncLine())
     check.findings.forEach { print($0.line) }
     print("")
 
+    let inUse = AccountSelection.inUse(among: accounts)
     for account in accounts {
         guard account.isLoggedIn else {
             print("\(account.label): \(account.error ?? L("未登录", "not logged in"))")
@@ -87,7 +90,7 @@ func runDump(refresh: Bool) -> Never {
         }
         if let error = account.error { print("  \(error)") }
         for w in account.windows.sorted(by: { ($0.sortRank, $0.label) < ($1.sortRank, $1.label) }) {
-            let mark = w.isActive ? "●" : " "
+            let mark = AccountSelection.isMarked(w, of: account, inUse: inUse) ? "●" : " "
             print(String(format: L("  %@ %@ %3d%%  %@ · 重置 %@", "  %@ %@ %3d%%  %@ · resets %@"),
                          mark, Fmt.bar(w.percent), Int(w.percent.rounded()),
                          w.displayName, Fmt.until(w.resetsAt)))
@@ -104,11 +107,62 @@ func runDump(refresh: Bool) -> Never {
     exit(check.findings.contains(where: \.isError) ? 1 : 0)
 }
 
+/// Where session mirroring stands, from a dry run: what the next pass would copy.
+func sessionSyncLine() -> String {
+    guard DesktopSessionSync.enabled else { return L("会话同步：关", "Session sync: off") }
+    guard ClaudeClient.current == .desktop else {
+        return L("会话同步：开，但没在跑（只在 desktop 客户端下运行）", "Session sync: on, not running (desktop client only)")
+    }
+    switch DesktopSessionSync.run(apply: false) {
+    case .failure(let failure):
+        return "warning: " + L("会话同步开着但跑不了：\(failure.reason)", "session sync is on but can't run: \(failure.reason)")
+    case .success(let report):
+        let head = L("会话同步：开，当前 team \(report.source.prefix(8))", "Session sync: on, current team \(report.source.prefix(8))")
+        guard !report.teams.isEmpty else { return head + L("，其他 team 已是最新", ", other teams up to date") }
+        return head + " → " + report.teams
+            .map { L("\($0.org.prefix(8)) 待更新 \($0.copied) 条、待删 \($0.removed) 条",
+                     "\($0.org.prefix(8)): \($0.copied) to copy, \($0.removed) to remove") }
+            .joined(separator: L("；", "; "))
+    }
+}
+
 Settings.migrateFromLegacyName()
 
 let args = CommandLine.arguments
 if args.contains("--dump") {
     runDump(refresh: args.contains("--refresh") || args.contains("-r"))
+}
+
+/// `--session-sync`: one mirroring pass, toggle or not. Reports what it would do;
+/// add `--apply` to do it.
+if args.contains("--session-sync") {
+    let apply = args.contains("--apply")
+    switch DesktopSessionSync.run(apply: apply) {
+    case .failure(let failure):
+        print("error: " + failure.reason)
+        exit(1)
+    case .success(let report):
+        print(L("当前 team：\(report.source)", "Current team: \(report.source)"))
+        if report.teams.isEmpty {
+            print(L("其他 team 已经是最新的，没什么要同步。", "The other teams are up to date; nothing to mirror."))
+        }
+        for team in report.teams {
+            print(apply
+                ? L("\(team.org)：更新 \(team.copied) 条，删除 \(team.removed) 条",
+                    "\(team.org): copied \(team.copied), removed \(team.removed)")
+                : L("\(team.org)：会更新 \(team.copied) 条，删除 \(team.removed) 条（加 --apply 才真的同步）",
+                    "\(team.org): would copy \(team.copied), remove \(team.removed) (add --apply to do it)"))
+        }
+        exit(0)
+    }
+}
+
+/// `--dump-menu`: build the menu and print it as text, without showing anything to
+/// click. Pair with `HEADROOM_HOME` + `HEADROOM_DEMO=1` to check a setup offline.
+if args.contains("--dump-menu") {
+    _ = NSApplication.shared
+    StatusBarController().menuText().forEach { print($0) }
+    exit(0)
 }
 
 /// `--test-alert`: fabricate a 95% account and exercise the notification chain
@@ -146,18 +200,23 @@ if args.contains("--test-auto-switch") {
     exit(0)
 }
 
-/// `--desktop-org`: no UI, log Desktop's "current org" fast-path signal.
-/// For debugging why "follow Desktop" didn't jump or jumped late.
+/// `--desktop-org`: no UI, log the team Claude Desktop is on and each change to it.
+/// For debugging why following Desktop didn't jump or jumped late.
 if args.contains("--desktop-org") {
     // Output is often redirected to a file for observation; block buffering delays
     // the log lines, so disable it.
     setvbuf(stdout, nil, _IONBF, 0)
-    let watcher = DesktopTeamWatcher { uuid in
-        print("\(Date()) org -> \(uuid)")
-    }
-    print("\(L("初值: ", "Initial: "))\(watcher.currentOrgUuid ?? L("未抓到（历史值已被压进 .ldb，切一次 team 就有了）", "not captured (history compacted into .ldb; switch team once to populate)"))")
+    var last = DesktopApp.state()?.orgUuid
+    print(L("现在: ", "Now: ") + (last ?? L("读不到（\(DesktopApp.configFile.path) 里没有 lastActiveOrgUuid）",
+                                           "unreadable (no lastActiveOrgUuid in \(DesktopApp.configFile.path))")))
     print(L("盯着 Desktop 切 team…（Ctrl-C 退出）", "Watching Desktop team switches… (Ctrl-C to quit)"))
-    RunLoop.main.run()
+    let watcher = FileWatcher(path: DesktopApp.configFile.path) {
+        let now = DesktopApp.state()?.orgUuid
+        guard now != last else { return }
+        last = now
+        print("\(Date()) org -> \(now ?? "nil")")
+    }
+    withExtendedLifetime(watcher) { RunLoop.main.run() }
 }
 
 let app = NSApplication.shared

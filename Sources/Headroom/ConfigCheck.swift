@@ -1,7 +1,8 @@
 import Foundation
 
 /// Config problems that would otherwise be silent: a config.json that doesn't parse,
-/// LiteLLM entries that resolve to nothing, aliases or a pin that match no account.
+/// LiteLLM entries that resolve to nothing, aliases or a pin that match no account,
+/// a client choice that isn't one or has nothing to follow.
 /// `--dump` prints all of it and exits 1 on an error; the menu shows the first error.
 enum ConfigCheck {
     struct Finding {
@@ -34,6 +35,34 @@ enum ConfigCheck {
             findings += litellm.findings
         } else {
             resolution.append(L("LiteLLM：已关闭", "LiteLLM: disabled"))
+        }
+
+        let client = ClaudeClient.current
+        resolution.append(settings.claudeClient != nil
+            ? L("Claude 客户端：\(client.rawValue)（config.json 的 claudeClient）",
+                "Claude client: \(client.rawValue) (claudeClient in config.json)")
+            : L("Claude 客户端：\(client.rawValue)（没有可用的 claudeClient，自动判断：装了 cswap 用 cli，否则桌面端登录过用 desktop）",
+                "Claude client: \(client.rawValue) (no valid claudeClient; picked automatically: cli with cswap installed, otherwise desktop when Claude Desktop is signed in)"))
+        if let raw = settings.claudeClientRaw, settings.claudeClient == nil {
+            findings.append(Finding(isError: true, text: L(
+                "claudeClient 写的是 \"\(raw)\"，只能是 \"desktop\" 或 \"cli\"；现在按自动判断的 \(client.rawValue) 运行",
+                "claudeClient is \"\(raw)\"; it must be \"desktop\" or \"cli\". Running as \(client.rawValue), the automatic pick")))
+        }
+        if client == .desktop, DesktopApp.state() == nil {
+            findings.append(Finding(isError: false, text: L(
+                "claudeClient 是 desktop，但 \(DesktopApp.configFile.path) 里读不到当前 team（lastActiveOrgUuid）；跟随退回默认登录 ~/.claude.json。没装或没登录桌面端就改成 \"cli\"",
+                "claudeClient is desktop, but \(DesktopApp.configFile.path) has no current team (lastActiveOrgUuid); following falls back to the default login in ~/.claude.json. Without Claude Desktop signed in, set it to \"cli\"")))
+        }
+        if settings.syncDesktopSessions, client != .desktop {
+            findings.append(Finding(isError: false, text: L(
+                "syncDesktopSessions 开着，但会话同步只在 claudeClient 为 desktop 时运行，现在没在同步",
+                "syncDesktopSessions is on, but session mirroring only runs when claudeClient is desktop; nothing is being mirrored")))
+        }
+        if let inUse = AccountSelection.inUse(among: accounts) {
+            resolution.append(L("在用：\(inUse.displayName)  [\(inUse.key)]", "In use: \(inUse.displayName)  [\(inUse.key)]"))
+        } else {
+            resolution.append(L("在用：菜单里没有对得上的账号，菜单栏显示最紧的那个",
+                                "In use: no account on show matches, so the menu bar shows the tightest one"))
         }
 
         let keys = Set(accounts.map(\.key))

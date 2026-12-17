@@ -12,7 +12,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     /// Accounts that had problems in the last refresh (key → result), shown inline under each account.
     private var refreshIssues: [String: RefreshResult] = [:]
     private var defaultDirWatcher: FileWatcher?
-    private var desktopTeamWatcher: DesktopTeamWatcher?
+    private var desktopConfigWatcher: FileWatcher?
     private var swapStateWatcher: FileWatcher?
     /// config.json edited by hand or by an AI agent applies without touching the menu.
     private var configWatcher: FileWatcher?
@@ -37,45 +37,45 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         lastFollowTargetKey = followTargetKey
         refresh()
         restartTimer()
-        watchDesktopTeam()
+        watchInUseSignals()
         configWatcher = FileWatcher(path: Settings.path.path) { [weak self] in
             self?.reloadConfigClicked()
         }
     }
 
-    /// Two signals track which team Desktop is currently on:
-    /// - Fast path: Desktop's own Local Storage, written the moment the org switches (see `DesktopTeamWatcher`).
-    /// - Slow path: the default dir's state file `~/.claude.json`. Desktop shares login state
-    ///   with the default dir, but it's only rewritten when the embedded Claude Code re-syncs —
-    ///   lags by tens of seconds; serves as fallback and initial value.
-    private func watchDesktopTeam() {
-        desktopTeamWatcher = DesktopTeamWatcher { [weak self] _ in
-            self?.desktopSignalChanged()
+    /// The files that say which account is in use (`AccountSelection.inUse` reads them):
+    /// - Claude Desktop's config.json, rewritten when the team is switched in the app.
+    /// - cswap's sequence.json, rewritten on every slot switch.
+    /// - The default dir's state file `~/.claude.json`: the fallback for both clients, and
+    ///   where Claude Code writes its usage cache.
+    private func watchInUseSignals() {
+        desktopConfigWatcher = FileWatcher(path: DesktopApp.configFile.path) { [weak self] in
+            self?.inUseSignalChanged()
+        }
+        swapStateWatcher = FileWatcher(path: ClaudeSwapProvider.liveStateFile.path) { [weak self] in
+            self?.inUseSignalChanged()
         }
         let state = UsageReader.stateFile(for: UsageReader.home.appendingPathComponent(".claude"))
             ?? UsageReader.home.appendingPathComponent(".claude.json")
         defaultDirWatcher = FileWatcher(path: state.path) { [weak self] in
-            self?.desktopSignalChanged()
-        }
-        // Third signal: cswap rewrites sequence.json on every slot switch.
-        swapStateWatcher = FileWatcher(path: ClaudeSwapProvider.liveStateFile.path) { [weak self] in
-            self?.desktopSignalChanged()
+            self?.inUseSignalChanged()
         }
     }
 
     /// Key used to detect whether the follow target changed.
-    private var followTargetKey: String? { followedAccount?.key ?? desktopOrgKey }
+    private var followTargetKey: String? { followedAccount?.key ?? defaultLoginOrgKey }
 
-    /// Any signal fired. The slow path usually just means Claude Code wrote its usage
-    /// cache — pick up the fresh numbers; only a real team switch needs extra work.
-    private func desktopSignalChanged() {
+    /// Any signal fired. Most writes to these files aren't a switch (Desktop saves
+    /// window state, Claude Code its usage cache) — pick up fresh numbers; only a real
+    /// switch needs extra work.
+    private func inUseSignalChanged() {
         reload()
         if isMenuOpen { rebuildMenu() }
 
         guard followTargetKey != lastFollowTargetKey else { return }
         lastFollowTargetKey = followTargetKey
         // The team just switched to may have very old data; refresh it.
-        if followDesktop, let followed = followedAccount, followed.isStale {
+        if let followed = followedAccount, followed.isStale {
             refresh()
         }
     }
@@ -141,48 +141,26 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "pinnedAccountKey") }
     }
 
-    /// Follow mode: the menu bar auto-pins to the team Desktop (= default dir) is logged into.
-    /// Manual pin beats follow; with no follow target (default dir not logged in) fall back to auto.
-    private var followDesktop: Bool {
+    /// Follow mode: the menu bar auto-pins to the account in use. Manual pin beats follow;
+    /// with nothing in use on show, fall back to auto. (The stored key predates the
+    /// desktop / cli choice.)
+    private var followInUse: Bool {
         get { UserDefaults.standard.object(forKey: "followDesktopTeam") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "followDesktopTeam") }
     }
 
-    /// The account Desktop is currently logged into (the default dir's login state is Desktop's).
-    private var desktopAccount: Account? {
-        accounts.first { $0.isDefaultDir && $0.isLoggedIn }
+    /// The default dir's org; only used to notice a switch when nothing on show matches it.
+    private var defaultLoginOrgKey: String? {
+        accounts.first { $0.isDefaultDir && $0.isLoggedIn }?.orgKey
     }
 
-    /// Desktop's current org; only used to detect team switches.
-    private var desktopOrgKey: String? { desktopAccount?.orgKey }
+    /// The account the chosen client (`ClaudeClient`) is on.
+    private var inUseAccount: Account? { AccountSelection.inUse(among: accounts) }
 
-    /// The account the menu bar should track in follow mode. When the default dir is deduped
-    /// away by a dedicated dir of the same org, the match is that dedicated dir — same quota,
-    /// doesn't matter which cache.
-    ///
-    /// The fast-path signal wins (exact uuid match); if unavailable, or that org has no team
-    /// dir configured, fall back to the slow path (default dir login state).
-    private var followedAccount: Account? {
-        guard followDesktop else { return nil }
-        // cswap slot switches and Desktop org switches are two independent "in use" signals;
-        // trust whichever is newer. The slot account may be deduped away by a same-org
-        // directory, so search all accounts first, then map back to the visible one.
-        if let swapAt = ClaudeSwapProvider.lastSwitchAt,
-           swapAt > (desktopTeamWatcher?.currentOrgAt ?? .distantPast),
-           let live = accounts.first(where: { $0.isLiveSwapSlot }),
-           let hit = visibleAccounts.first(where: { $0.key == live.key })
-               ?? visibleAccounts.first(where: { $0.sameOrg(as: live) }) {
-            return hit
-        }
-        if let uuid = desktopTeamWatcher?.currentOrgUuid,
-           let hit = visibleAccounts.first(where: { $0.orgUuid == uuid }) {
-            return hit
-        }
-        guard let desktop = desktopAccount else { return nil }
-        return visibleAccounts.first { $0.sameOrg(as: desktop) }
-    }
+    /// The account the menu bar tracks in follow mode.
+    private var followedAccount: Account? { followInUse ? inUseAccount : nil }
 
-    /// The account in focus: manual pin first, then Desktop follow; nil = auto mode.
+    /// The account in focus: manual pin first, then follow; nil = auto mode.
     private var pinnedOrFollowed: Account? {
         (visibleAccounts.first { $0.key == pinnedKey }) ?? followedAccount
     }
@@ -261,30 +239,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         isMenuOpen = false
     }
 
-    /// Accounts to display.
-    ///
-    /// The default dir `~/.claude` changes as the UI switches teams and often points at the
-    /// same team as some dedicated dir. In that case hide the default dir — the dedicated
-    /// dir is the stable one.
-    private var visibleAccounts: [Account] {
-        let loggedIn = accounts.filter(\.isLoggedIn)
-        let dedicated = loggedIn.filter {
-            !$0.isDefaultDir && $0.providerID != "claude-swap"
-        }
-        let stable = loggedIn.filter { account in
-            guard account.isDefaultDir else { return true }
-            return !dedicated.contains { $0.sameOrg(as: account) }
-        }
-        // claude-swap slots and logged-in Claude Code dirs often point at the same orgs.
-        // The cswap copy wins: cswap already polls the usage endpoint under its own
-        // budget-aware pacing, and a dir copy would spend that same (small, per-account)
-        // budget a second time — refresh only covers visible accounts.
-        let fromSwap = stable.filter { $0.providerID == "claude-swap" }
-        return stable.filter { account in
-            guard account.providerID == "claude-code" else { return true }
-            return !fromSwap.contains { $0.sameOrg(as: account) }
-        }
-    }
+    private var visibleAccounts: [Account] { AccountSelection.visible(accounts) }
 
     private func rebuildMenu() {
         menu.removeAllItems()
@@ -352,18 +307,63 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         refreshItem.isEnabled = !isRefreshing
         menu.addItem(refreshItem)
 
+        let client = ClaudeClient.current
+        if accounts.contains(where: { $0.providerID.hasPrefix("claude-") }) || DesktopApp.state() != nil {
+            menu.addItem(.separator())
+            menu.addItem(sectionTitle(L("我在用", "I'm using")))
+            let choices: [(ClaudeClient, String, String)] = [
+                (.desktop, L("Claude 桌面端", "Claude Desktop"),
+                 L("跟随桌面端当前的 team。team 只能在桌面端里切，额度快满时发通知告诉你切到哪个。",
+                   "Follows the team Claude Desktop is on. Only the app can switch its team, so near"
+                       + " a limit you get a notification naming the team to switch to.")),
+                (.cli, L("命令行（Claude Code CLI）", "Claude Code CLI"),
+                 L("跟随 cswap 当前的槽位（没装 cswap 就是默认登录）。点账号即切号，额度快满可自动切。",
+                   "Follows the cswap slot (or the default login without cswap). Click an account to"
+                       + " switch to it; auto-switch near limits is available.")),
+            ]
+            for (choice, title, tip) in choices {
+                let item = NSMenuItem(title: title, action: #selector(clientClicked(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = choice.rawValue
+                item.state = choice == client ? .on : .off
+                item.toolTip = tip
+                item.indentationLevel = 1
+                menu.addItem(item)
+            }
+        }
+
         let followItem = NSMenuItem(title: L("跟随当前在用账号", "Follow the account in use"),
                                     action: #selector(followClicked), keyEquivalent: "")
         followItem.target = self
-        followItem.state = followDesktop ? .on : .off
-        followItem.toolTip = L("菜单栏自动固定到当前在用的账号 —— Claude Code CLI（含 cswap 切换）"
-                                   + "和 Claude Desktop 的切换都会秒级跟随。手动固定的账号优先。",
-                               "Pins the menu bar to whichever account is currently in use — follows"
-                                   + " switches from Claude Code CLI (incl. cswap) and Claude Desktop"
-                                   + " within seconds. A manually pinned account takes priority.")
+        followItem.state = followInUse ? .on : .off
+        followItem.toolTip = L("菜单栏自动固定到「我在用」那个客户端当前的账号，切换后几秒内跟上。手动固定的账号优先。",
+                               "Pins the menu bar to the account the client picked under \"I'm using\" is on;"
+                                   + " follows a switch within seconds. A manually pinned account takes priority.")
         menu.addItem(followItem)
 
-        if accounts.contains(where: { $0.providerID == "claude-swap" }) {
+        if client == .desktop {
+            // Desktop's team can't be switched from outside, so auto-switch has nothing to
+            // offer here; session mirroring is the Desktop-only counterpart.
+            if DesktopApp.state() != nil {
+                var title = L("会话列表同步到其他 team", "Mirror Code sessions to other teams")
+                if DesktopSessionSync.enabled, let problem = DesktopSessionSync.lastFailure {
+                    title += L("（没在同步：\(problem)）", " (not syncing: \(problem))")
+                }
+                let syncItem = NSMenuItem(title: title, action: #selector(sessionSyncClicked),
+                                          keyEquivalent: "")
+                syncItem.target = self
+                syncItem.state = DesktopSessionSync.enabled ? .on : .off
+                syncItem.toolTip = L("桌面端的 Code 会话列表按 team 分开存，切 team 后看不到之前的会话。"
+                                         + "打开后把当前 team 的会话记录复制到你的其他 team，切过去就已经在了；"
+                                         + "只往其他 team 写，不动当前 team，不用重启桌面端。已归档的不复制，删除会跟着删。",
+                                     "Claude Desktop keeps a separate Code session list per team, so earlier"
+                                         + " sessions disappear when you switch. This copies the current team's"
+                                         + " session records into your other teams, ready when you get there. It only"
+                                         + " writes to the other teams, never the current one, so Desktop needs no"
+                                         + " restart. Archived sessions aren't copied; deletions follow.")
+                menu.addItem(syncItem)
+            }
+        } else if accounts.contains(where: { $0.providerID == "claude-swap" }) {
             var title = L("额度快满时自动切号", "Auto-switch near limits")
             if CswapAuto.enabled, CswapAuto.runningElsewhere {
                 title += L("（已有其他 cswap 在管）", " (another cswap is handling it)")
@@ -423,7 +423,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         header.representedObject = account.key
         header.state = account.key == pinnedKey ? .on
             : (pinnedKey == nil && account.key == followedAccount?.key ? .mixed : .off)
-        header.toolTip = followDesktop
+        header.toolTip = followInUse
             ? L("点击后菜单栏只显示这个账号；再点一次恢复跟随",
                 "Click to show only this account in the menu bar; click again to undo (back to Follow)")
             : L("点击后菜单栏只显示这个账号；再点一次恢复自动",
@@ -438,9 +438,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(header)
 
         if let slot = swapSlot(for: account) {
-            header.toolTip = L("点击把 Claude Code CLI 切到这个号（cswap switch \(slot.localID)），菜单栏跟着切",
-                               "Click to switch Claude Code CLI to this account (cswap switch \(slot.localID));"
-                                   + " the menu bar follows")
+            header.toolTip = ClaudeClient.current == .cli
+                ? L("点击把 Claude Code CLI 切到这个号（cswap switch \(slot.localID)），菜单栏跟着切",
+                    "Click to switch Claude Code CLI to this account (cswap switch \(slot.localID));"
+                        + " the menu bar follows")
+                : L("桌面端的 team 要在桌面端里切，切过去菜单栏会跟着切",
+                    "Switch teams inside Claude Desktop; the menu bar follows")
         }
 
         // A failed fetch with last-known numbers (cswap keeps them through a 429): usage
@@ -479,8 +482,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             return
         }
 
+        let inUse = inUseAccount
         for window in windows {
-            let mark = window.isActive ? "●" : " "
+            let mark = AccountSelection.isMarked(window, of: account, inUse: inUse) ? "●" : " "
             let pct = String(format: "%3d%%", Int(window.percent.rounded()))
             let line = "  \(mark) \(Fmt.bar(window.percent, width: 8)) \(pct)  \(window.displayName) · \(Fmt.until(window.resetsAt))"
             let color: NSColor = window.percent >= 90 ? .systemRed
@@ -608,8 +612,32 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             updateTitle()
             return
         }
+        // Desktop's team can't be switched from here. With follow on, a pin would only
+        // look like a switch that didn't happen — say where to switch instead.
+        if ClaudeClient.current == .desktop {
+            guard followInUse else {
+                pinnedKey = pinnedKey == key ? nil : key
+                updateTitle()
+                return
+            }
+            pinnedKey = nil
+            updateTitle()
+            if account.key == inUseAccount?.key {
+                showAlert(.informational, L("已经在这个 team", "Already on This Team"),
+                          L("Claude 桌面端现在就在 \(account.displayName)，不用切",
+                            "Claude Desktop is already on \(account.displayName)"))
+            } else {
+                showAlert(.informational, L("请在 Claude 桌面端里切", "Switch in Claude Desktop"),
+                          L("桌面端的 team 只能在桌面端里切。切到 \(account.displayName) 之后，菜单栏会自动跟过去。\n\n"
+                                + "想在这里点一下就切命令行的号，把「我在用」改成命令行。",
+                            "Claude Desktop's team can only be switched inside the app. Switch to"
+                                + " \(account.displayName) there and the menu bar follows.\n\n"
+                                + "To switch the CLI's account with a click here, set \"I'm using\" to Claude Code CLI."))
+            }
+            return
+        }
         // Let follow show it; with follow off, pin it so the click still lands.
-        pinnedKey = followDesktop ? nil : key
+        pinnedKey = followInUse ? nil : key
         updateTitle()
         guard !slot.isLiveSwapSlot else {
             showAlert(.informational, L("已经在用这个号", "Already on This Account"),
@@ -643,9 +671,29 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func followClicked() {
-        followDesktop.toggle()
+        followInUse.toggle()
         lastFollowTargetKey = followTargetKey
         updateTitle()
+    }
+
+    @objc private func clientClicked(_ sender: NSMenuItem) {
+        guard let choice = sender.representedObject as? String else { return }
+        writeSetting("claudeClient", choice)
+    }
+
+    @objc private func sessionSyncClicked() {
+        writeSetting("syncDesktopSessions", !DesktopSessionSync.enabled)
+    }
+
+    /// The menu's own config.json switches. The file's watcher would apply the change a
+    /// second later; apply now so the title doesn't lag the click.
+    private func writeSetting(_ key: String, _ value: Any) {
+        do {
+            try Settings.set(key, to: value)
+            applyConfigChange()
+        } catch {
+            showAlert(.warning, L("没存上", "Couldn't Save"), error.localizedDescription)
+        }
     }
 
     @objc private func settingsClicked() {
@@ -661,9 +709,23 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     /// Common follow-up after a config change (panel save / manual reload).
     private func applyConfigChange() {
+        ClaudeClient.applyFeatures()
+        lastFollowTargetKey = followTargetKey
         restartTimer()
         refreshIssues = [:]
         refresh()
+    }
+
+    /// The menu as text, one line per item (`--dump-menu`): ✓ on, – follow target,
+    /// `·` a row with no action. For checking the menu without clicking it.
+    func menuText() -> [String] {
+        reload()
+        rebuildMenu()
+        return menu.items.map { item in
+            if item.isSeparatorItem { return "  ────" }
+            let state = item.state == .on ? "✓" : item.state == .mixed ? "–" : item.action == nil ? "·" : " "
+            return "\(state) " + String(repeating: "  ", count: item.indentationLevel) + item.title
+        }
     }
 
     @objc private func quitClicked() { NSApp.terminate(nil) }

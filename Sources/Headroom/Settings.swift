@@ -34,6 +34,12 @@ struct Settings {
     var language: String
     /// Display names keyed by account key (`--dump` prints each key), e.g. "codex:codex".
     var aliases: [String: String] = [:]
+    /// `claudeClient` as written ("desktop" / "cli"); nil when unset. Kept raw so a typo
+    /// can be reported instead of silently reading as unset.
+    var claudeClientRaw: String?
+    var claudeClient: ClaudeClient? { claudeClientRaw.flatMap(ClaudeClient.init(rawValue:)) }
+    /// Mirror Claude Desktop's Code sessions into the other teams (see `DesktopSessionSync`).
+    var syncDesktopSessions = false
     /// Why config.json couldn't be used (unreadable / not JSON / not an object). The app
     /// then runs on defaults; `--dump` and the menu say so instead of looking unconfigured.
     var loadError: String?
@@ -95,7 +101,9 @@ struct Settings {
             providers: providers,
             pollMinutes: max(1, root["pollMinutes"] as? Int ?? defaults.pollMinutes),
             language: root["language"] as? String ?? defaults.language,
-            aliases: (root["aliases"] as? [String: String] ?? [:]).filter { !$0.value.isEmpty })
+            aliases: (root["aliases"] as? [String: String] ?? [:]).filter { !$0.value.isEmpty },
+            claudeClientRaw: root["claudeClient"] as? String,
+            syncDesktopSessions: root["syncDesktopSessions"] as? Bool ?? false)
     }
 
     /// Default poll: 20 min. Opening the menu refreshes anyway, so background polling is a
@@ -114,6 +122,29 @@ struct Settings {
                      providerOptions: [String: [String: Any]],
                      pollMinutes: Int,
                      language: String) throws {
+        try edit { root in
+            // Floor of 5: /usage only re-fetches roughly every 5 minutes, so polling more often is wasted.
+            root["pollMinutes"] = max(5, pollMinutes)
+            root.removeValue(forKey: "menuBarPrefix")   // retired: the menu bar now names the account itself
+            root["language"] = language
+
+            var providers = root["providers"] as? [String: Any] ?? [:]
+            for (id, enabled) in providerEnabled {
+                var p = providers[id] as? [String: Any] ?? [:]
+                p["enabled"] = enabled
+                for (key, value) in providerOptions[id] ?? [:] { p[key] = value is NSNull ? nil : value }
+                providers[id] = p
+            }
+            root["providers"] = providers
+        }
+    }
+
+    /// Set one top-level value (the menu's own switches), then reload.
+    static func set(_ key: String, to value: Any) throws {
+        try edit { $0[key] = value }
+    }
+
+    private static func edit(_ change: (inout [String: Any]) -> Void) throws {
         // Merging into a file that doesn't parse would replace everything the user wrote.
         if let reason = load().loadError {
             throw CocoaError(.fileReadCorruptFile, userInfo: [
@@ -122,20 +153,7 @@ struct Settings {
         }
         var root = (try? Data(contentsOf: path))
             .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
-
-        // Floor of 5: /usage only re-fetches roughly every 5 minutes, so polling more often is wasted.
-        root["pollMinutes"] = max(5, pollMinutes)
-        root.removeValue(forKey: "menuBarPrefix")   // retired: the menu bar now names the account itself
-        root["language"] = language
-
-        var providers = root["providers"] as? [String: Any] ?? [:]
-        for (id, enabled) in providerEnabled {
-            var p = providers[id] as? [String: Any] ?? [:]
-            p["enabled"] = enabled
-            for (key, value) in providerOptions[id] ?? [:] { p[key] = value is NSNull ? nil : value }
-            providers[id] = p
-        }
-        root["providers"] = providers
+        change(&root)
 
         let data = try JSONSerialization.data(
             withJSONObject: root,

@@ -51,7 +51,7 @@ struct ClaudeSwapProvider: UsageProvider {
                 account.fetchedAt = (raw["fetchedAt"] as? Double)
                     .map { Date(timeIntervalSince1970: $0) }
                 if let good = raw["lastGood"] as? [String: Any] {
-                    account.windows = Self.parseWindows(good, isLive: slot == liveSlot)
+                    account.windows = Self.parseWindows(good)
                 }
                 if let err = raw["lastError"] as? String, !err.isEmpty {
                     account.error = err
@@ -90,17 +90,16 @@ struct ClaudeSwapProvider: UsageProvider {
 
     // MARK: - Parsing details
 
-    /// usage.json window fields → unified LimitWindow.
-    /// `isLive` = this slot is the one claude-swap is currently on; marked on the
-    /// 5h window as the "in use" indicator.
-    private static func parseWindows(_ good: [String: Any], isLive: Bool) -> [LimitWindow] {
+    /// usage.json window fields → unified LimitWindow. Never active here: which slot is
+    /// in use depends on the client (see `AccountSelection.isMarked`).
+    private static func parseWindows(_ good: [String: Any]) -> [LimitWindow] {
         var windows: [LimitWindow] = []
         if let w = good["five_hour"] as? [String: Any] {
             windows.append(LimitWindow(
                 kind: "session", label: "",
                 percent: w["pct"] as? Double ?? 0,
                 resetsAt: parseDate(w["resets_at"]),
-                isActive: isLive))
+                isActive: false))
         }
         if let w = good["seven_day"] as? [String: Any] {
             windows.append(LimitWindow(
@@ -130,16 +129,6 @@ struct ClaudeSwapProvider: UsageProvider {
 
     private static var autoswitchStateFile: URL {
         root.appendingPathComponent("autoswitch_state.json")
-    }
-
-    /// When the active slot last changed; compared against Desktop's org-switch signal
-    /// to decide which is newer. Either file can be the more recent record of a switch
-    /// (only auto rotations touch autoswitch_state), so take the later of the two.
-    static var lastSwitchAt: Date? {
-        let fromSequence = (json(liveStateFile)?["lastUpdated"] as? String).flatMap(parseDate)
-        let fromAutoswitch = (json(autoswitchStateFile)?["lastSwitchAt"] as? Double)
-            .map { Date(timeIntervalSince1970: $0) }
-        return [fromSequence, fromAutoswitch].compactMap { $0 }.max()
     }
 
     /// The slot claude-swap is currently on. Slot numbers are ints in the JSON but

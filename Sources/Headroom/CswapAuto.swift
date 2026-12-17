@@ -6,6 +6,9 @@ import AppKit
 /// target choice — stays in cswap and its own settings
 /// (`cswap config set autoswitch.model Fable`), so there is one source of truth and
 /// nothing here to drift from it. Headroom launches at login, so "on" means always on.
+///
+/// Only for the `cli` client: cswap rotates the CLI's login, which Claude Desktop
+/// doesn't use — in `desktop` mode a rotation would move nothing the user is on.
 enum CswapAuto {
     private static var process: Process?
 
@@ -13,7 +16,7 @@ enum CswapAuto {
         get { UserDefaults.standard.bool(forKey: "cswapAutoEnabled") }
         set {
             UserDefaults.standard.set(newValue, forKey: "cswapAutoEnabled")
-            newValue ? start() : stop()
+            reconcile()
         }
     }
 
@@ -28,8 +31,13 @@ enum CswapAuto {
                               timeout: 5)
     }
 
+    /// Run exactly when the toggle is on and the client is the CLI.
+    static func reconcile() {
+        enabled && ClaudeClient.current == .cli ? start() : stop()
+    }
+
     static func start() {
-        guard enabled, !isRunning, !runningElsewhere else { return }
+        guard enabled, ClaudeClient.current == .cli, !isRunning, !runningElsewhere else { return }
         // --json: one event per line; unbuffered, or Python holds them in an 8 KB block buffer.
         let proc = CLI.process(["cswap", "auto", "--json"] + modelArgs, env: ["PYTHONUNBUFFERED": "1"])
         let pipe = Pipe()
