@@ -124,6 +124,10 @@ Claude Desktop and the Claude Code CLI keep separate logins: Desktop signs in pe
 
 - Headroom has to be allowed under System Settings → Privacy & Security → Accessibility (macOS asks when auto-switch is turned on). Headroom is signed locally, so **every rebuild or upgrade has to be allowed again** (the old Headroom entry still looks switched on but no longer counts: remove it with −, then add Headroom.app back with +); until it is, the menu item says it isn't allowed and `--dump` prints a warning.
 - Desktop comes to the front for a moment. With session mirroring (below) on, one mirroring pass runs before the first press, so the target team already lists every session.
+- **Switching teams stops every running task in Desktop** (Desktop's own doing). So Headroom:
+  - **waits for running tasks to finish**: at the threshold, if any task is still running it looks again every 30 seconds and switches once they're done; at 100% it doesn't wait, since the tasks are stuck anyway.
+  - **resumes what the switch stopped**: it finds the stopped sessions in Desktop's log, opens a new Code session with the request filled in (and presses Return to send it), and the Claude in it uses Desktop's own send-a-message-to-a-session tool to tell each one to carry on from where it was. Nothing to confirm. A menu click works the same way.
+  - Telling running and stopped sessions apart relies on Desktop's log, `~/Library/Logs/Claude/main.log`; `--dump` warns when a Desktop update changed its format.
 - Auto-switch checks after every refresh: when any window of Desktop's current team reaches the threshold, it switches to the emptiest team whose data is under an hour old, error-free and under the threshold, then waits 10 minutes before switching again. With every team full it says so once.
 - To switch by hand: click an account in the menu, or run `open -n -W --stdout /dev/stdout ~/Applications/Headroom.app --args --desktop-switch <team name or start of org uuid>`. It has to go through `open`: macOS records the permission against the app that launched it, so run straight from a terminal it would check the terminal's.
 

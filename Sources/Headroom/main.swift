@@ -157,7 +157,13 @@ func desktopAutoSwitchState() -> String {
         return "\nwarning: " + L("自动切号开着，但 Headroom 还没被允许控制电脑（系统设置 → 隐私与安全性 → 辅助功能），切不了桌面端的 team。重新编译过的 Headroom 要重新允许。从终端跑时这里查的是终端自己的权限",
                                   "auto-switch is on, but Headroom isn't allowed to control the computer (System Settings → Privacy & Security → Accessibility), so it can't switch Desktop's team. A rebuilt Headroom has to be allowed again. Run from a terminal, this line reports the terminal's own permission")
     }
-    let head = L("，桌面端靠 ⌘⌃S 切，已授权", ", Desktop via ⌘⌃S, allowed")
+    let lines = DesktopLog.recent()
+    guard DesktopLog.isReadable(lines) else {
+        return "\nwarning: " + L("读不懂桌面端日志（\(DesktopLog.file.path)），没法判断哪些任务在跑、切完也续不上；桌面端升级后日志格式可能变了",
+                                  "can't make sense of Claude Desktop's log (\(DesktopLog.file.path)), so running tasks can't be told apart or resumed after a switch; a Desktop update may have changed its format")
+    }
+    let busy = DesktopLog.busySessions(in: lines)
+    let head = L("，桌面端靠 ⌘⌃S 切，已授权；\(busy.count) 个任务在跑", ", Desktop via ⌘⌃S, allowed; \(busy.count) task(s) running")
     guard let plan = DesktopAutoSwitch.plan(accounts: ProviderRegistry.readAllAccounts()) else {
         return head + L("；在用的 team 没到阈值", "; the team in use is under the threshold")
     }
@@ -165,7 +171,12 @@ func desktopAutoSwitchState() -> String {
     guard let to = plan.to else {
         return head + L("；\(from)，但没有低于阈值的 team 可切", "; \(from), but no team is under the threshold")
     }
-    return head + L("；\(from)，下次刷新会切到 \(to.displayName)", "; \(from), the next refresh switches to \(to.displayName)")
+    if !busy.isEmpty, plan.fromPercent < 100 {
+        return head + L("；\(from)，等任务跑完切到 \(to.displayName)，切完自动续上",
+                        "; \(from), switching to \(to.displayName) once they finish, then resuming them")
+    }
+    return head + L("；\(from)，下次刷新会切到 \(to.displayName)，切完自动续上被打断的任务",
+                    "; \(from), the next refresh switches to \(to.displayName) and resumes what it stops")
 }
 
 /// The login item belongs to macOS (System Settings can change it too), so it is read
@@ -265,11 +276,15 @@ if let flag = args.firstIndex(of: "--desktop-switch") {
                             "Headroom isn't allowed to control the computer: System Settings → Privacy & Security → Accessibility, turn on Headroom, then run again"))
         exit(1)
     }
-    var outcome: DesktopSwitch.Outcome?
-    DispatchQueue.global().async { outcome = DesktopSwitch.switchTo(org: team.orgUuid!) }
-    while outcome == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
-    print(L("结果：", "Result: ") + "\(outcome!)  " + L("现在：", "now: ") + (DesktopApp.state()?.orgUuid ?? "?"))
-    exit(outcome!.succeeded ? 0 : 1)
+    let fromName = AccountSelection.inUse(among: ProviderRegistry.readAllAccounts())?.displayName ?? "?"
+    var result: (switched: DesktopSwitch.Outcome, resumed: DesktopResume.Outcome?)?
+    DispatchQueue.global().async {
+        result = DesktopResume.switchAndResume(org: team.orgUuid!, fromName: fromName, toName: team.displayName)
+    }
+    while result == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+    print(L("结果：", "Result: ") + "\(result!.switched)  " + L("现在：", "now: ") + (DesktopApp.state()?.orgUuid ?? "?"))
+    if let resumed = result!.resumed { print(L("续接：", "Resume: ") + DesktopResume.describe(resumed) + "  (\(resumed))") }
+    exit(result!.switched.succeeded ? 0 : 1)
 }
 
 /// `--desktop-dialog`: list the buttons in any dialog Claude Desktop has open, and which

@@ -84,7 +84,7 @@ enum DesktopSwitch {
                 return .failed(L("没能把桌面端调到前台", "couldn't bring Claude Desktop to the front"))
             }
             Thread.sleep(forTimeInterval: 0.4)
-            pressSwitchShortcut(to: claude.processIdentifier)
+            pressKey(sKey, flags: [.maskCommand, .maskControl], to: claude.processIdentifier)
             // The shortcut asks before switching. Not finding the dialog isn't fatal:
             // the wait below decides whether the press did anything.
             _ = waitUntil(timeout: 4) { confirmDialog(in: claude.processIdentifier) }
@@ -107,12 +107,12 @@ enum DesktopSwitch {
     }
 
     /// Posted to Claude's process, not to whatever is in front, so a focus change in
-    /// between can never land ⌘⌃S in another app.
-    private static func pressSwitchShortcut(to pid: pid_t) {
+    /// between can never land a keystroke in another app.
+    static func pressKey(_ key: CGKeyCode, flags: CGEventFlags = [], to pid: pid_t) {
         let source = CGEventSource(stateID: .hidSystemState)
         for down in [true, false] {
-            guard let event = CGEvent(keyboardEventSource: source, virtualKey: sKey, keyDown: down) else { continue }
-            event.flags = [.maskCommand, .maskControl]
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down) else { continue }
+            event.flags = flags
             event.postToPid(pid)
             Thread.sleep(forTimeInterval: 0.05)
         }
@@ -187,7 +187,7 @@ enum DesktopSwitch {
 
     /// `activate()` from a background app is refused on newer macOS; opening the app
     /// through Launch Services brings it forward reliably.
-    private static func bringForward(_ app: NSRunningApplication) {
+    static func bringForward(_ app: NSRunningApplication) {
         guard let url = app.bundleURL else { _ = onMain { app.activate() }; return }
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
@@ -198,7 +198,7 @@ enum DesktopSwitch {
         _ = done.wait(timeout: .now() + 5)
     }
 
-    private static func waitUntil(timeout: TimeInterval, _ check: () -> Bool) -> Bool {
+    static func waitUntil(timeout: TimeInterval, _ check: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
             if check() { return true }
@@ -207,7 +207,7 @@ enum DesktopSwitch {
         return false
     }
 
-    private static func onMain<T>(_ work: () -> T) -> T {
+    static func onMain<T>(_ work: () -> T) -> T {
         Thread.isMainThread ? work() : DispatchQueue.main.sync(execute: work)
     }
 }
@@ -265,11 +265,17 @@ enum DesktopAutoSwitch {
     private static let cooldown: TimeInterval = 10 * 60
     private static var notified = Set<String>()
 
+    /// While a switch waits for running turns to finish: the accounts it was planned on
+    /// and the timer that looks again.
+    private static var waiting: (accounts: [Account], didSwitch: () -> Void)?
+    private static var waitTimer: Timer?
+    static let idlePoll: TimeInterval = 30
+
     /// Call after each refresh (main thread). Does nothing unless the toggle, the client
     /// and the numbers all say so.
     static func check(accounts: [Account], didSwitch: @escaping () -> Void) {
         guard isActive, !inFlight, Date().timeIntervalSince(lastAttemptAt) > cooldown,
-              let plan = plan(accounts: accounts) else { return }
+              let plan = plan(accounts: accounts) else { stopWaiting(); return }
         let fromName = plan.from.displayName
         let reason = String(format: L("%@ 已用 %d%%", "%@ at %d%%"), fromName, Int(plan.fromPercent.rounded()))
 
@@ -285,19 +291,44 @@ enum DesktopAutoSwitch {
             return
         }
 
+        // A switch stops every running turn. Below the hard limit there is time to let
+        // them finish; at 100% they are stuck anyway, so switch and resume them.
+        let busy = DesktopLog.busySessions()
+        if !busy.isEmpty, plan.fromPercent < 100 {
+            notifyOnce("waiting", title: String(format: L("等 %d 个任务跑完再切", "Waiting for %d running task(s)"), busy.count),
+                       body: reason + String(format: L("；跑完就切到 %@", "; switching to %@ once they finish"), target.displayName))
+            waiting = (accounts, didSwitch)
+            if waitTimer == nil {
+                waitTimer = Timer.scheduledTimer(withTimeInterval: idlePoll, repeats: true) { _ in
+                    guard let waiting else { stopWaiting(); return }
+                    let fresh = ProviderRegistry.readAllAccounts()
+                    check(accounts: fresh.isEmpty ? waiting.accounts : fresh, didSwitch: waiting.didSwitch)
+                }
+            }
+            return
+        }
+        stopWaiting()
+
         inFlight = true
         lastAttemptAt = Date()
         DispatchQueue.global(qos: .userInitiated).async {
-            let outcome = DesktopSwitch.switchTo(org: targetOrg)
+            let result = DesktopResume.switchAndResume(org: targetOrg, fromName: fromName, toName: target.displayName)
             DispatchQueue.main.async {
                 inFlight = false
-                report(outcome, to: target, targetOrg: targetOrg, reason: reason)
-                if outcome.succeeded { didSwitch() }
+                report(result.switched, to: target, targetOrg: targetOrg, reason: reason, resumed: result.resumed)
+                if result.switched.succeeded { didSwitch() }
             }
         }
     }
 
-    private static func report(_ outcome: DesktopSwitch.Outcome, to target: Account, targetOrg: String, reason: String) {
+    private static func stopWaiting() {
+        waitTimer?.invalidate()
+        waitTimer = nil
+        waiting = nil
+    }
+
+    private static func report(_ outcome: DesktopSwitch.Outcome, to target: Account, targetOrg: String, reason: String,
+                               resumed: DesktopResume.Outcome?) {
         let name = target.displayName
         switch outcome {
         case .switched, .alreadyThere:
@@ -305,7 +336,8 @@ enum DesktopAutoSwitch {
             let pct = Int((pressure(target) ?? 0).rounded())
             QuotaAlert.post(id: "desktop-auto",
                             title: String(format: L("桌面端已切到 %@", "Claude Desktop switched to %@"), name),
-                            body: reason + String(format: L("；%@ 最紧窗口 %d%%", "; %@ tightest window %d%%"), name, pct))
+                            body: reason + String(format: L("；%@ 最紧窗口 %d%%", "; %@ tightest window %d%%"), name, pct)
+                                + (resumed.map { "\n" + DesktopResume.describe($0) } ?? ""))
         case .noPermission:
             notifyOnce("permission", title: L("自动切 team 需要授权", "Auto-switch needs permission"),
                        body: L("给 Headroom 打开「系统设置 → 隐私与安全性 → 辅助功能」",

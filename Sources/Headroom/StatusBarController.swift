@@ -681,9 +681,18 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                           L("Claude 桌面端现在就在 \(account.displayName)，不用切",
                             "Claude Desktop is already on \(account.displayName)"))
             } else if let org = account.orgUuid, DesktopSwitch.mayPostKeys {
+                // No "are you sure": a switch stops running turns, and the resume step
+                // starts them again.
+                let fromName = inUseAccount?.displayName ?? "?"
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let outcome = DesktopSwitch.switchTo(org: org)
+                    let (outcome, resumed) = DesktopResume.switchAndResume(org: org, fromName: fromName,
+                                                                           toName: account.displayName)
                     DispatchQueue.main.async {
+                        if let resumed, resumed != .nothingToResume {
+                            QuotaAlert.post(id: "desktop-resume",
+                                            title: String(format: L("桌面端已切到 %@", "Claude Desktop switched to %@"), account.displayName),
+                                            body: DesktopResume.describe(resumed))
+                        }
                         switch outcome {
                         case .switched, .alreadyThere: self.reload()
                         case .notRunning:
