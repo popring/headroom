@@ -1,0 +1,250 @@
+import AppKit
+import CoreGraphics
+
+/// Switches Claude Desktop's team from outside, the one way the app itself offers: its
+/// "Switch organization" shortcut, ⌘⌃S, which moves Desktop to the *next* team in its
+/// own list. Pressing it until `config.json` names the target reaches any team.
+///
+/// Sending a keystroke to another app needs macOS's permission to control the computer
+/// (System Settings → Privacy & Security → Accessibility). Without it nothing is sent.
+/// The app is ad-hoc signed, so a rebuilt Headroom is a new app to macOS and has to be
+/// allowed again; `--dump` and the menu say when that is the case.
+enum DesktopSwitch {
+    static let bundleID = "com.anthropic.claudefordesktop"
+
+    /// kVK_ANSI_S. The shortcut is ⌘⌃S on macOS (`switch_organization` in Desktop's
+    /// keymap); if Desktop ever moves it, the press changes nothing and we give up.
+    private static let sKey: CGKeyCode = 1
+
+    static var mayPostKeys: Bool { CGPreflightPostEventAccess() }
+
+    /// Shows macOS's own "Headroom would like to control this computer" prompt, once per
+    /// build; after that the user has to tick it in System Settings.
+    static func requestPermission() {
+        _ = CGRequestPostEventAccess()
+    }
+
+    static func openPermissionSettings() {
+        let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        if let url = URL(string: pane) { NSWorkspace.shared.open(url) }
+    }
+
+    enum Outcome: Equatable {
+        case switched(presses: Int)
+        case alreadyThere
+        case noPermission
+        case notRunning
+        /// A full lap of Desktop's teams without meeting the target.
+        case notInDesktop
+        /// Pressing went nowhere.
+        case failed(String)
+
+        var succeeded: Bool {
+            switch self {
+            case .switched, .alreadyThere: return true
+            default: return false
+            }
+        }
+    }
+
+    /// Presses ⌘⌃S until Desktop is on `target` (an org uuid). **Blocks** for up to
+    /// `maxPresses × perPress` seconds — call it off the main thread.
+    static func switchTo(org target: String, maxPresses: Int = 8,
+                         perPress: TimeInterval = 15) -> Outcome {
+        let target = target.lowercased()
+        guard let start = DesktopApp.state()?.orgUuid.lowercased() else {
+            return .failed(L("读不到桌面端当前的 team", "can't read Claude Desktop's current team"))
+        }
+        if start == target { return .alreadyThere }
+        guard mayPostKeys else { return .noPermission }
+        guard let claude = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
+        else { return .notRunning }
+
+        let previous = onMain { NSWorkspace.shared.frontmostApplication }
+        defer { if let previous, previous.bundleIdentifier != bundleID { bringForward(previous) } }
+
+        var current = start
+        for press in 1...maxPresses {
+            // The shortcut is a keydown listener in Desktop's window, so the window has
+            // to be the one taking keys.
+            bringForward(claude)
+            guard waitUntil(timeout: 5, { onMain { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+                                            == claude.processIdentifier }) else {
+                return .failed(L("没能把桌面端调到前台", "couldn't bring Claude Desktop to the front"))
+            }
+            Thread.sleep(forTimeInterval: 0.4)
+            pressSwitchShortcut(to: claude.processIdentifier)
+
+            let before = current
+            guard waitUntil(timeout: perPress, {
+                guard let now = DesktopApp.state()?.orgUuid.lowercased() else { return false }
+                current = now
+                return now != before
+            }) else {
+                return .failed(L("按了 ⌘⌃S，桌面端没切（快捷键变了，或者弹了确认框？）",
+                                 "pressed ⌘⌃S and Desktop didn't switch (shortcut changed, or a dialog came up?)"))
+            }
+            if current == target { return .switched(presses: press) }
+            if current == start { return .notInDesktop }
+            // Desktop reloads after a switch; give it a moment before the next press.
+            Thread.sleep(forTimeInterval: 2)
+        }
+        return .failed(L("按了 \(maxPresses) 次还没到", "not there after \(maxPresses) presses"))
+    }
+
+    /// Posted to Claude's process, not to whatever is in front, so a focus change in
+    /// between can never land ⌘⌃S in another app.
+    private static func pressSwitchShortcut(to pid: pid_t) {
+        let source = CGEventSource(stateID: .hidSystemState)
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: sKey, keyDown: down) else { continue }
+            event.flags = [.maskCommand, .maskControl]
+            event.postToPid(pid)
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+    }
+
+    /// `activate()` from a background app is refused on newer macOS; opening the app
+    /// through Launch Services brings it forward reliably.
+    private static func bringForward(_ app: NSRunningApplication) {
+        guard let url = app.bundleURL else { _ = onMain { app.activate() }; return }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
+            NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in done.signal() }
+        }
+        _ = done.wait(timeout: .now() + 5)
+    }
+
+    private static func waitUntil(timeout: TimeInterval, _ check: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if check() { return true }
+            Thread.sleep(forTimeInterval: 0.3)
+        } while Date() < deadline
+        return false
+    }
+
+    private static func onMain<T>(_ work: () -> T) -> T {
+        Thread.isMainThread ? work() : DispatchQueue.main.sync(execute: work)
+    }
+}
+
+/// The policy on top of `DesktopSwitch`: with the Desktop client and the auto-switch
+/// toggle on, move Desktop off a team that has reached the threshold onto the team
+/// with the most room. The CLI counterpart is `cswap auto` (`CswapAuto`).
+enum DesktopAutoSwitch {
+
+    static var isActive: Bool { Settings.shared.autoSwitch && ClaudeClient.current == .desktop }
+
+    /// Shared with `cswap auto` (Settings → switch threshold), so one number means the same thing for both clients.
+    static var threshold: Double { Double(CswapAuto.threshold) }
+
+    /// Like `cswap auto --model all`: any window counts, per-model ones included — a
+    /// full 7d Fable stops Fable work even while the team's other windows have room.
+    static func pressure(_ account: Account) -> Double? {
+        account.windows.map(\.percent).max()
+    }
+
+    /// Data older than this isn't trusted to pick a team with.
+    static let freshEnough: TimeInterval = 60 * 60
+
+    struct Plan {
+        let from: Account
+        let fromPercent: Double
+        /// nil: every other team is at the threshold too.
+        let to: Account?
+    }
+
+    /// What a check would do right now; nil when nothing needs to happen.
+    static func plan(accounts: [Account]) -> Plan? {
+        guard let org = DesktopApp.state()?.orgUuid.lowercased() else { return nil }
+        let shown = AccountSelection.visible(accounts)
+        // Only an account that *is* Desktop's team, matched by uuid; the default-dir
+        // fallback `inUse` also accepts could be a step behind a switch.
+        guard let current = shown.first(where: { $0.orgUuid?.lowercased() == org }),
+              let percent = pressure(current), percent >= threshold else { return nil }
+        let candidates = shown.filter { account in
+            guard let uuid = account.orgUuid?.lowercased(), uuid != org,
+                  !unreachable.contains(uuid),
+                  account.error == nil, let age = account.cacheAge, age < freshEnough,
+                  let p = pressure(account) else { return false }
+            return p < threshold
+        }
+        let best = candidates.min { (pressure($0) ?? 100) < (pressure($1) ?? 100) }
+        return Plan(from: current, fromPercent: percent, to: best)
+    }
+
+    /// Teams Desktop's shortcut never reached; skipped until Headroom restarts.
+    private static var unreachable = Set<String>()
+    private static var inFlight = false
+    private static var lastAttemptAt = Date.distantPast
+    /// A switch reloads Desktop and the numbers lag behind; don't bounce on the old ones.
+    private static let cooldown: TimeInterval = 10 * 60
+    private static var notified = Set<String>()
+
+    /// Call after each refresh (main thread). Does nothing unless the toggle, the client
+    /// and the numbers all say so.
+    static func check(accounts: [Account], didSwitch: @escaping () -> Void) {
+        guard isActive, !inFlight, Date().timeIntervalSince(lastAttemptAt) > cooldown,
+              let plan = plan(accounts: accounts) else { return }
+        let fromName = plan.from.displayName
+        let reason = String(format: L("%@ 已用 %d%%", "%@ at %d%%"), fromName, Int(plan.fromPercent.rounded()))
+
+        guard let target = plan.to, let targetOrg = target.orgUuid else {
+            notifyOnce("all-full", title: L("所有 team 都快满了", "Every team is nearly full"),
+                       body: reason + L("，没有低于阈值的 team 可切", "; no team is under the threshold"))
+            return
+        }
+        guard DesktopSwitch.mayPostKeys else {
+            notifyOnce("permission", title: L("自动切 team 需要授权", "Auto-switch needs permission"),
+                       body: L("给 Headroom 打开「系统设置 → 隐私与安全性 → 辅助功能」，否则没法替你按桌面端的切换快捷键",
+                               "Allow Headroom under System Settings → Privacy & Security → Accessibility so it can press Desktop's switch shortcut"))
+            return
+        }
+
+        inFlight = true
+        lastAttemptAt = Date()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome = DesktopSwitch.switchTo(org: targetOrg)
+            DispatchQueue.main.async {
+                inFlight = false
+                report(outcome, to: target, targetOrg: targetOrg, reason: reason)
+                if outcome.succeeded { didSwitch() }
+            }
+        }
+    }
+
+    private static func report(_ outcome: DesktopSwitch.Outcome, to target: Account, targetOrg: String, reason: String) {
+        let name = target.displayName
+        switch outcome {
+        case .switched, .alreadyThere:
+            notified.removeAll()
+            let pct = Int((pressure(target) ?? 0).rounded())
+            QuotaAlert.post(id: "desktop-auto",
+                            title: String(format: L("桌面端已切到 %@", "Claude Desktop switched to %@"), name),
+                            body: reason + String(format: L("；%@ 最紧窗口 %d%%", "; %@ tightest window %d%%"), name, pct))
+        case .noPermission:
+            notifyOnce("permission", title: L("自动切 team 需要授权", "Auto-switch needs permission"),
+                       body: L("给 Headroom 打开「系统设置 → 隐私与安全性 → 辅助功能」",
+                               "Allow Headroom under System Settings → Privacy & Security → Accessibility"))
+        case .notRunning:
+            break   // Desktop closed: nothing is using the team, nothing to say.
+        case .notInDesktop:
+            unreachable.insert(targetOrg.lowercased())
+            notifyOnce("failed-\(targetOrg)",
+                       title: String(format: L("没切到 %@", "Couldn't switch to %@"), name),
+                       body: reason + L("。桌面端的 team 列表里没有它，之后跳过", ". It isn't among Claude Desktop's teams; skipping it from now on"))
+        case .failed(let why):
+            notifyOnce("failed-\(targetOrg)",
+                       title: String(format: L("没切到 %@", "Couldn't switch to %@"), name),
+                       body: reason + L("。", ". ") + why)
+        }
+    }
+
+    private static func notifyOnce(_ key: String, title: String, body: String) {
+        guard notified.insert(key).inserted else { return }
+        QuotaAlert.post(id: "desktop-auto-\(key)", title: title, body: body)
+    }
+}

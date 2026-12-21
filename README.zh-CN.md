@@ -19,7 +19,7 @@
 - **一处看全**：Claude Code（多个 team）、Claude Swap（cswap）的全部槽位账号、Codex、自建 LiteLLM 网关，一个菜单全覆盖
 - **跟随当前在用账号**：在菜单里选你在用的客户端（Claude 桌面端 / 命令行），菜单栏数字就跟着那个客户端当前的账号 —— 桌面端是当前 team，命令行是 cswap 槽位；切换后几秒内跟上
 - **兼容 cswap**：装了 [claude-swap](https://github.com/realiti4/claude-swap)（cswap）的用户零配置 —— 直接读它的用量缓存，所有槽位账号自动出现在菜单里，当前切到的槽位带「在用」标记。客户端选命令行时，**点一下账号就把 CLI 切过去**（底下就是 `cswap switch`，菜单栏跟着切）；凭证仍归 cswap 管，本应用只调它的命令
-- **额度快满自动切号**（命令行）：菜单里一个开关让 `cswap auto` 常驻 —— 在用的号在 5h、7d 或任一单模型窗口（如 Fable）到阈值，就切到余量最多的号，并发通知告诉你；阈值在设置 →「切号阈值」里改（默认 90%）。没装 cswap 时，菜单和设置里会提示怎么装
+- **额度快满自动切号**：菜单里一个开关 —— 在用的号在 5h、7d 或任一单模型窗口（如 Fable）到阈值，就切到余量最多的号，并发通知告诉你；阈值在设置 →「切号阈值」里改（默认 90%）。命令行靠 `cswap auto` 常驻（没装 cswap 时菜单和设置里会提示怎么装）；桌面端靠替你按桌面端自带的「切换组织」快捷键 ⌘⌃S，见下方「桌面端还是命令行」
 - **桌面端会话跨 team 可见**：Claude 桌面端的 Code 会话列表按 team 分开存，切 team 后之前的会话就看不到了。菜单里一个开关，把当前 team 的会话镜像到你的其他 team，切过去时已经在了，不用重启桌面端
 - **额度告警**：正在用的账号快到上限时发系统通知，不用等到 100% 才发现
 - **永远知道数据多新**：每份数据都标注「多久之前取的」，超过 10 分钟标「已过期」—— 宁可让你看见「3 分钟前」，也不假装实时
@@ -96,7 +96,7 @@ Headroom 的配置文件在 ~/.config/headroom/config.json（尊重 XDG_CONFIG_H
 | 加一个 Claude team | 建 `~/.claude-<名字>` 目录，再用 `CLAUDE_CONFIG_DIR=~/.claude-<名字> claude` 登录一次 —— 登录本身要你在浏览器里完成 |
 | 切命令行的号 | `cswap switch <槽位>`（点账号做的就是这个） |
 
-唯一从外面做不了的是切 Claude 桌面端的 team，那只能在 app 里切。
+切 Claude 桌面端的 team 也行：`Headroom.app --desktop-switch <team>`，要通过 `open` 启动（见下方「桌面端还是命令行」），且 Headroom 得先被允许控制电脑。
 
 `--dump` 不起 UI，agent 自己就能验证。它在账号列表前先打印：
 
@@ -116,11 +116,16 @@ Claude 桌面端和 Claude Code CLI 各有一份登录：桌面端在 app 里按
 | | Claude 桌面端 | 命令行（Claude Code CLI） |
 |---|---|---|
 | 菜单栏跟谁 | 桌面端当前的 team | cswap 当前槽位（没装 cswap 就是默认登录） |
-| 点 cswap 账号 | 提示去桌面端里切 | 切过去（`cswap switch`） |
-| 额度快满 | 发通知，告诉你余量最多的 team | `cswap auto` 自动切 |
+| 点 cswap 账号 | 切过去（按桌面端的 ⌘⌃S） | 切过去（`cswap switch`） |
+| 额度快满（开了自动切号） | 切到余量最多的 team（按 ⌘⌃S） | `cswap auto` 自动切 |
 | 会话同步 | 可用 | — |
 
-桌面端的 team 只能在 app 里切，外部没有受支持的办法，所以选桌面端时 Headroom 只跟随和提醒，不替你切。
+**怎么切桌面端的 team。** 桌面端没有从外部切 team 的接口，但它自带一个「切换组织」快捷键 ⌘⌃S，每按一次切到它 team 列表里的下一个。Headroom 就按这个键：把桌面端调到前台、按一下、看 `config.json` 里的当前 team 变没变，没到目标就再按，到了就把焦点还给你原来的 app。所以：
+
+- 要在「系统设置 → 隐私与安全性 → 辅助功能」里允许 Headroom（打开自动切号时系统会弹窗问）。Headroom 是本地签名的，**每次重新编译或升级都要重新允许一次**；没允许时菜单项会标「未授权」，`--dump` 会打 warning。
+- 切的时候桌面端会到前台闪一下。正在跑的 Code 会话不会被打断，切过去以后会话列表靠下面的「会话同步」保持可见。
+- 自动切号在每次刷新后检查：桌面端当前 team 的任一窗口到阈值，就从数据 1 小时内、没报错、低于阈值的 team 里挑最空的那个切过去；切完 10 分钟内不再切。都满了就发一次通知。
+- 手动切：点菜单里的账号，或在终端跑 `open -n -W --stdout /dev/stdout ~/Applications/Headroom.app --args --desktop-switch <team名或 org uuid 开头>`。必须经 `open` 启动，因为 macOS 把权限记在启动它的 app 头上，直接在终端里跑查到的是终端的权限。
 
 **会话同步。** 桌面端的 Code 会话记录按 team 分目录存（`~/Library/Application Support/Claude/claude-code-sessions/<账号>/<team>/`），侧边栏只读当前 team 的目录；对话正文是共用的。打开「会话列表同步到其他 team」后，当前 team 的记录一有变化，Headroom 就复制到你其他 team 的目录。只往其他 team 写，不动当前 team，所以不用重启桌面端。已归档的不复制（已有的副本照样更新），删除会跟着删，副本比来源新就不覆盖。`Headroom --session-sync` 可以看一次同步会做什么。
 
@@ -217,6 +222,10 @@ token 过期时（401）会自动跑一次 `codex doctor` —— 它用 refresh_
 - `~/.cache/headroom/*.json` —— 只落用得上的用量数字，**不含任何 token**
 - `~/.config/headroom/config.json` —— 首次运行生成模板，权限 `0600`；已存在但权限过松时启动会收紧
 - 打开会话同步时：往 `claude-code-sessions/` 下**其他** team 的目录写会话记录副本，从不写当前 team 的目录
+
+**按什么键**
+
+- 只在切桌面端 team 时（点账号，或开了自动切号且额度到阈值），对 Claude 桌面端这一个进程发 ⌘⌃S，不发给别的 app，也不读任何按键
 
 **不做的事**：不读浏览器数据、不上传任何东西、不改你的登录态（`codex doctor` 走官方刷新流程，和你自己敲一遍完全一样）。
 

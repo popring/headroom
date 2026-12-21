@@ -124,6 +124,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             self.reload()
             // Alert proactively when the team in use is nearly full; don't wait for the user to discover 100%.
             QuotaAlert.check(focused: self.followedAccount, all: self.visibleAccounts)
+            // Desktop client: move Desktop off a full team (the CLI's is cswap auto's job).
+            DesktopAutoSwitch.check(accounts: self.accounts) { [weak self] in self?.reload() }
             // Update in place while the menu is open so the user isn't staring at stale numbers.
             if self.isMenuOpen { self.rebuildMenu() }
         }
@@ -366,9 +368,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         submenu.addItem(followItem)
 
         if client == .desktop {
-            // Desktop's team can't be switched from outside, so auto-switch has nothing to
-            // offer here; session mirroring is the Desktop-only counterpart.
             if DesktopApp.state() != nil {
+                submenu.addItem(desktopAutoSwitchItem())
+                if Settings.shared.autoSwitch, !DesktopSwitch.mayPostKeys {
+                    let grantItem = NSMenuItem(title: L("授权 Headroom 按桌面端的切换快捷键…",
+                                                        "Allow Headroom to press Desktop's switch shortcut…"),
+                                               action: #selector(grantPermissionClicked), keyEquivalent: "")
+                    grantItem.target = self
+                    submenu.addItem(grantItem)
+                }
+
                 let syncItem = NSMenuItem(title: L("会话列表同步到其他 team", "Mirror Code sessions to other teams"),
                                           action: #selector(sessionSyncClicked), keyEquivalent: "")
                 syncItem.target = self
@@ -535,8 +544,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 ? L("点击把 Claude Code CLI 切到这个号（cswap switch \(slot.localID)），菜单栏跟着切",
                     "Click to switch Claude Code CLI to this account (cswap switch \(slot.localID));"
                         + " the menu bar follows")
-                : L("桌面端的 team 要在桌面端里切，切过去菜单栏会跟着切",
-                    "Switch teams inside Claude Desktop; the menu bar follows"))
+                : L("点击把 Claude 桌面端切到这个 team（按桌面端的 ⌘⌃S），菜单栏跟着切",
+                    "Click to switch Claude Desktop to this team (presses Desktop's ⌘⌃S); the menu bar follows"))
         }
         header.toolTip = tips.isEmpty ? nil : tips.joined(separator: "\n")
         menu.addItem(header)
@@ -659,9 +668,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return accounts.first { $0.providerID == "claude-swap" && $0.sameOrg(as: account) }
     }
 
-    /// Clicking an account cswap manages switches the CLI to it — follow then picks the
-    /// switch up from sequence.json. Desktop's team can't be switched from here, so with
-    /// that client the click says where to switch instead of doing nothing.
+    /// Clicking an account cswap manages switches the chosen client to it: the CLI via
+    /// `cswap switch`, Desktop via its own shortcut (`DesktopSwitch`). Follow then picks
+    /// the switch up from sequence.json / Desktop's config.json.
     @objc private func accountClicked(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String,
               let account = accounts.first(where: { $0.key == key }),
@@ -671,13 +680,36 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 showAlert(.informational, L("已经在这个 team", "Already on This Team"),
                           L("Claude 桌面端现在就在 \(account.displayName)，不用切",
                             "Claude Desktop is already on \(account.displayName)"))
+            } else if let org = account.orgUuid, DesktopSwitch.mayPostKeys {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let outcome = DesktopSwitch.switchTo(org: org)
+                    DispatchQueue.main.async {
+                        switch outcome {
+                        case .switched, .alreadyThere: self.reload()
+                        case .notRunning:
+                            self.showAlert(.informational, L("桌面端没开", "Claude Desktop Isn't Running"),
+                                           L("先打开 Claude 桌面端再切", "Open Claude Desktop, then switch"))
+                        case .notInDesktop:
+                            self.showAlert(.warning, L("切换失败", "Switch Failed"),
+                                           L("桌面端的 team 列表里没有 \(account.displayName)",
+                                             "\(account.displayName) isn't among Claude Desktop's teams"))
+                        case .noPermission, .failed:
+                            let why: String
+                            if case .failed(let text) = outcome { why = text }
+                            else { why = L("Headroom 还没被允许控制电脑", "Headroom isn't allowed to control the computer") }
+                            self.showAlert(.warning, L("切换失败", "Switch Failed"), why)
+                        }
+                    }
+                }
             } else {
-                showAlert(.informational, L("请在 Claude 桌面端里切", "Switch in Claude Desktop"),
-                          L("桌面端的 team 只能在桌面端里切。切到 \(account.displayName) 之后，菜单栏会自动跟过去。\n\n"
-                                + "想在这里点一下就切命令行的号，把「我在用」改成命令行。",
-                            "Claude Desktop's team can only be switched inside the app. Switch to"
-                                + " \(account.displayName) there and the menu bar follows.\n\n"
-                                + "To switch the CLI's account with a click here, set \"I'm using\" to Claude Code CLI."))
+                showAlert(.informational, L("先允许 Headroom 替你切", "Allow Headroom to Switch"),
+                          L("Headroom 靠按桌面端的「切换组织」快捷键（⌘⌃S）切 team，这要在「系统设置 → 隐私与安全性 → 辅助功能」里允许 Headroom。"
+                                + "允许之后点这里就能切到 \(account.displayName)。",
+                            "Headroom switches Desktop's team by pressing its Switch organization shortcut (⌘⌃S), which needs"
+                                + " Headroom allowed under System Settings → Privacy & Security → Accessibility. Once allowed,"
+                                + " clicking here switches to \(account.displayName)."))
+                DesktopSwitch.requestPermission()
+                DesktopSwitch.openPermissionSettings()
             }
             return
         }
@@ -705,7 +737,35 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func autoSwitchClicked() {
-        writeSetting("autoSwitch", !CswapAuto.enabled)
+        let turningOn = !CswapAuto.enabled
+        writeSetting("autoSwitch", turningOn)
+        if turningOn, ClaudeClient.current == .desktop, !DesktopSwitch.mayPostKeys {
+            DesktopSwitch.requestPermission()
+        }
+    }
+
+    @objc private func grantPermissionClicked() {
+        DesktopSwitch.requestPermission()
+        DesktopSwitch.openPermissionSettings()
+    }
+
+    /// Same `autoSwitch` key as the CLI's item; in Desktop mode it drives `DesktopAutoSwitch`.
+    private func desktopAutoSwitchItem() -> NSMenuItem {
+        var title = L("额度快满时自动切 team", "Auto-switch teams near limits")
+        if Settings.shared.autoSwitch, !DesktopSwitch.mayPostKeys {
+            title += L("（未授权，切不了）", " (not allowed yet)")
+        }
+        let item = NSMenuItem(title: title, action: #selector(autoSwitchClicked), keyEquivalent: "")
+        item.target = self
+        item.state = Settings.shared.autoSwitch ? .on : .off
+        item.toolTip = L("在用的 team 任一窗口到切号阈值（\(CswapAuto.threshold)%）时，替你按桌面端的「切换组织」快捷键 ⌘⌃S，"
+                             + "切到余量最多的 team。需要在「系统设置 → 隐私与安全性 → 辅助功能」里允许 Headroom；"
+                             + "切的时候桌面端会到前台闪一下，切完把焦点还给原来的 app。",
+                         "When any window of the team in use reaches the switch threshold (\(CswapAuto.threshold)%),"
+                             + " presses Desktop's Switch organization shortcut (⌘⌃S) until it is on the team with the"
+                             + " most room. Needs Headroom allowed under System Settings → Privacy & Security →"
+                             + " Accessibility; Desktop comes to the front for a moment, then focus goes back.")
+        return item
     }
 
     @objc private func installCswapClicked() {

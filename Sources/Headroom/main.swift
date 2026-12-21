@@ -135,6 +135,7 @@ func sessionSyncLine() -> String {
 func autoSwitchLine() -> String {
     guard CswapAuto.enabled else { return L("自动切号：关", "Auto-switch: off") }
     let head = L("自动切号：开，阈值 \(CswapAuto.threshold)%", "Auto-switch: on, threshold \(CswapAuto.threshold)%")
+    if ClaudeClient.current == .desktop { return head + desktopAutoSwitchState() }
     guard CswapAuto.isInstalled else {
         return head + L("，但没在跑（没装 cswap）", ", not running (cswap isn't installed)")
     }
@@ -145,6 +146,26 @@ func autoSwitchLine() -> String {
         ? L("，cswap auto 在跑", ", cswap auto is running")
         : L("，cswap auto 没在跑（Headroom 没开？开着的话 60 秒内会自己拉起）",
             ", cswap auto isn't running (is Headroom open? it starts one within 60 s)"))
+}
+
+/// Desktop client: whether Headroom may press the shortcut, and what a check would do now.
+func desktopAutoSwitchState() -> String {
+    guard Bundle.main.bundleIdentifier != nil else {
+        return L("，桌面端（权限读不到：要用 .app 里的 Headroom 跑）", ", Desktop (permission unknown: run the Headroom inside the .app)")
+    }
+    guard DesktopSwitch.mayPostKeys else {
+        return "\nwarning: " + L("自动切号开着，但 Headroom 还没被允许控制电脑（系统设置 → 隐私与安全性 → 辅助功能），切不了桌面端的 team。重新编译过的 Headroom 要重新允许。从终端跑时这里查的是终端自己的权限",
+                                  "auto-switch is on, but Headroom isn't allowed to control the computer (System Settings → Privacy & Security → Accessibility), so it can't switch Desktop's team. A rebuilt Headroom has to be allowed again. Run from a terminal, this line reports the terminal's own permission")
+    }
+    let head = L("，桌面端靠 ⌘⌃S 切，已授权", ", Desktop via ⌘⌃S, allowed")
+    guard let plan = DesktopAutoSwitch.plan(accounts: ProviderRegistry.readAllAccounts()) else {
+        return head + L("；在用的 team 没到阈值", "; the team in use is under the threshold")
+    }
+    let from = "\(plan.from.displayName) \(Int(plan.fromPercent.rounded()))%"
+    guard let to = plan.to else {
+        return head + L("；\(from)，但没有低于阈值的 team 可切", "; \(from), but no team is under the threshold")
+    }
+    return head + L("；\(from)，下次刷新会切到 \(to.displayName)", "; \(from), the next refresh switches to \(to.displayName)")
 }
 
 /// The login item belongs to macOS (System Settings can change it too), so it is read
@@ -216,6 +237,39 @@ if args.contains("--session-sync") {
         }
         exit(0)
     }
+}
+
+/// `--desktop-switch <team>`: switch Claude Desktop to a team now, the way the menu does
+/// (its ⌘⌃S shortcut). `<team>` is a display name or the start of an org uuid. macOS ties
+/// the permission to the app that asks, so start it through Launch Services:
+/// `open -n -W --stdout /dev/stdout Headroom.app --args --desktop-switch eng`.
+if let flag = args.firstIndex(of: "--desktop-switch") {
+    setvbuf(stdout, nil, _IONBF, 0)
+    _ = NSApplication.shared
+    guard let wanted = args.dropFirst(flag + 1).first?.lowercased() else {
+        print("error: " + L("--desktop-switch 后面要跟 team 名或 org uuid 开头", "--desktop-switch takes a team name or the start of an org uuid"))
+        exit(1)
+    }
+    let teams = AccountSelection.visible(ProviderRegistry.readAllAccounts()).filter { $0.orgUuid != nil }
+    guard let team = teams.first(where: { $0.displayName.lowercased() == wanted })
+            ?? teams.first(where: { $0.orgUuid!.lowercased().hasPrefix(wanted) }) else {
+        print("error: " + L("没有叫 \(wanted) 的 team，可选：", "no team called \(wanted); choose from: ")
+              + teams.map { "\($0.displayName) (\($0.orgUuid!.prefix(8)))" }.joined(separator: ", "))
+        exit(1)
+    }
+    print(L("现在：", "Now: ") + (DesktopApp.state()?.orgUuid ?? "?") + L("  目标：", "  target: ")
+          + "\(team.displayName) \(team.orgUuid!)")
+    if !DesktopSwitch.mayPostKeys {
+        DesktopSwitch.requestPermission()
+        print("error: " + L("Headroom 还没被允许控制电脑：系统设置 → 隐私与安全性 → 辅助功能，打开 Headroom 后重跑",
+                            "Headroom isn't allowed to control the computer: System Settings → Privacy & Security → Accessibility, turn on Headroom, then run again"))
+        exit(1)
+    }
+    var outcome: DesktopSwitch.Outcome?
+    DispatchQueue.global().async { outcome = DesktopSwitch.switchTo(org: team.orgUuid!) }
+    while outcome == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+    print(L("结果：", "Result: ") + "\(outcome!)  " + L("现在：", "now: ") + (DesktopApp.state()?.orgUuid ?? "?"))
+    exit(outcome!.succeeded ? 0 : 1)
 }
 
 /// `--dump-menu`: build the menu and print it as text, without showing anything to

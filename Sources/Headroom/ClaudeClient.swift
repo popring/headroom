@@ -3,9 +3,9 @@ import Foundation
 /// Which Claude client you work in. The two keep separate logins, so "the account in
 /// use" is a different question for each, and so is what can be done about a full one:
 ///
-/// - `desktop`: the team Claude Desktop is on. Only the app can switch its team, so
-///   near a limit Headroom notifies and names the team with the most room. Session
-///   mirroring (`DesktopSessionSync`) applies here.
+/// - `desktop`: the team Claude Desktop is on. Headroom switches it by pressing the app's
+///   own shortcut (`DesktopSwitch`): on a click, or near a limit with auto-switch on.
+///   Session mirroring (`DesktopSessionSync`) applies here.
 /// - `cli`: the cswap slot (or, without cswap, the default login). Clicking an account
 ///   switches to it and `cswap auto` can rotate on its own.
 enum ClaudeClient: String {
@@ -24,6 +24,8 @@ enum ClaudeClient: String {
     static func applyFeatures() {
         CswapAuto.reconcile()
         DesktopSessionSync.reconcile()
+        // macOS shows its own prompt once per build; later calls are no-ops.
+        if DesktopAutoSwitch.isActive, !DesktopSwitch.mayPostKeys { DesktopSwitch.requestPermission() }
     }
 }
 

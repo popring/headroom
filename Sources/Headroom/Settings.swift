@@ -56,7 +56,8 @@ struct Settings {
         let legacy = UserDefaults.standard
         return legacy.object(forKey: "followDesktopTeam") == nil || legacy.bool(forKey: "followDesktopTeam")
     }
-    /// Keep `cswap auto` running (cli client only, see `CswapAuto`).
+    /// Switch away from a team near its limit: `cswap auto` for the cli client
+    /// (`CswapAuto`), Desktop's own shortcut for the desktop client (`DesktopAutoSwitch`).
     var autoSwitch: Bool {
         autoSwitchRaw ?? UserDefaults.standard.bool(forKey: "cswapAutoEnabled")
     }

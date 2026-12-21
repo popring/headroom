@@ -4,10 +4,8 @@ import UserNotifications
 /// Quota alert: system notification when the team in use is nearly full, plus a
 /// recommendation of the team with the most headroom.
 ///
-/// Pairs with a Desktop-indexed team pool:
-/// after the notification, switch orgs in Desktop and reopen the same conversation
-/// to keep going — that's the automatable part of "seamless switching"; actually
-/// clicking the switcher for the user has no supported API, so we don't.
+/// With auto-switch on, the switch itself is done for the user — `cswap auto` for the
+/// CLI, `DesktopAutoSwitch` for Desktop — and those say so themselves.
 enum QuotaAlert {
 
     /// Alert above this percentage.
@@ -30,6 +28,8 @@ enum QuotaAlert {
             // cswap auto switches these itself and says so (CswapAuto); a "consider
             // switching" nudge would only be noise.
             if account.providerID == "claude-swap", CswapAuto.isRunning { continue }
+            if DesktopAutoSwitch.isActive, DesktopSwitch.mayPostKeys,
+               account.orgUuid?.lowercased() == DesktopApp.state()?.orgUuid.lowercased() { continue }
 
             let dedupe = "\(account.key)|\(window.kind)|\(window.resetsAt?.timeIntervalSince1970 ?? 0)"
             var alerted = UserDefaults.standard.stringArray(forKey: alertedKey) ?? []

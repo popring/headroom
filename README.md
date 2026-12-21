@@ -19,7 +19,7 @@ You subscribe to Claude Code and Codex, and your company hands you a gateway key
 - **Everything in one place**: Claude Code (multiple teams), every account managed by Claude Swap (cswap), Codex, and a self-hosted LiteLLM gateway — one menu covers them all
 - **Follows the account in use**: pick the client you work in — Claude Desktop or the Claude Code CLI — and the menu bar number tracks the account that client is on: Desktop's current team, or the cswap slot. A switch is picked up within seconds
 - **cswap compatible**: if you use [claude-swap](https://github.com/realiti4/claude-swap) (cswap), there is nothing to configure — the app reads its usage cache directly, every slot account shows up in the menu, and the currently active slot is marked. With the client set to the CLI, **click an account to switch the CLI to it** (`cswap switch` under the hood; the menu bar follows). Credentials stay cswap's — the app only calls its commands
-- **Auto-switch near limits** (CLI client): one menu toggle keeps `cswap auto` running, so once the account in use reaches the threshold on its 5h, 7d or any per-model window (e.g. Fable), it moves to the account with the most headroom — and tells you with a notification. The threshold is set in Settings → **Switch At** (default 90%). Without cswap, the menu and Settings show how to install it
+- **Auto-switch near limits**: one menu toggle, so once the account in use reaches the threshold on its 5h, 7d or any per-model window (e.g. Fable), it moves to the account with the most headroom — and tells you with a notification. The threshold is set in Settings → **Switch At** (default 90%). The CLI is switched by a resident `cswap auto` (without cswap, the menu and Settings show how to install it); Claude Desktop by pressing its own Switch organization shortcut, ⌘⌃S — see "Claude Desktop or the CLI" below
 - **Desktop sessions in every team**: Claude Desktop keeps a separate Code session list per team, so earlier sessions vanish when you switch. One menu toggle mirrors the current team's sessions into your other teams — they're already there when you arrive, with no Desktop restart
 - **Quota alerts**: a system notification fires when the account you're using approaches its limit — no more discovering it at 100%
 - **Always shows data age**: every reading is labeled with how long ago it was fetched, and anything older than 10 minutes is marked stale — better an honest "3m ago" than fake real-time
@@ -96,7 +96,7 @@ Everything the menu and the Settings panel can change, an agent can change too:
 | Add a Claude team | create `~/.claude-<name>`, then log in once with `CLAUDE_CONFIG_DIR=~/.claude-<name> claude` — the login itself needs you in a browser |
 | Switch the CLI's account | `cswap switch <slot>` (what clicking an account does) |
 
-The one thing nothing can do from outside is switch Claude Desktop's team — that only happens inside the app.
+Claude Desktop's team can be switched too: `Headroom.app --desktop-switch <team>`, started through `open` (see "Claude Desktop or the CLI" below), once Headroom is allowed to control the computer.
 
 `--dump` runs without UI, so the agent checks its own work. Before the accounts it prints:
 
@@ -116,11 +116,16 @@ Claude Desktop and the Claude Code CLI keep separate logins: Desktop signs in pe
 | | Claude Desktop | Claude Code CLI |
 |---|---|---|
 | Menu bar follows | the team Desktop is on | the cswap slot (without cswap: the default login) |
-| Clicking a cswap account | explains that the team is switched inside the app | switches to it (`cswap switch`) |
-| Near a limit | a notification naming the team with the most headroom | `cswap auto` switches for you |
+| Clicking a cswap account | switches to it (presses Desktop's ⌘⌃S) | switches to it (`cswap switch`) |
+| Near a limit (auto-switch on) | switches to the team with the most headroom (⌘⌃S) | `cswap auto` switches for you |
 | Session mirroring | available | — |
 
-Desktop's team can only be switched inside the app — there is no supported way to do it from outside — so with the Desktop client Headroom follows and notifies, and never switches.
+**How Desktop's team gets switched.** Desktop has no way to switch teams from outside, but it has a Switch organization shortcut, ⌘⌃S, that moves to the next team in its list. Headroom presses that: it brings Desktop forward, presses once, checks whether the team in `config.json` changed, presses again until it is on the target, then hands focus back to the app you were in. So:
+
+- Headroom has to be allowed under System Settings → Privacy & Security → Accessibility (macOS asks when auto-switch is turned on). Headroom is signed locally, so **every rebuild or upgrade has to be allowed again**; until it is, the menu item says it isn't allowed and `--dump` prints a warning.
+- Desktop comes to the front for a moment. Code sessions already running aren't interrupted; session mirroring (below) keeps them in the list after the switch.
+- Auto-switch checks after every refresh: when any window of Desktop's current team reaches the threshold, it switches to the emptiest team whose data is under an hour old, error-free and under the threshold, then waits 10 minutes before switching again. With every team full it says so once.
+- To switch by hand: click an account in the menu, or run `open -n -W --stdout /dev/stdout ~/Applications/Headroom.app --args --desktop-switch <team name or start of org uuid>`. It has to go through `open`: macOS records the permission against the app that launched it, so run straight from a terminal it would check the terminal's.
 
 **Session mirroring.** Desktop files Code session records per team (`~/Library/Application Support/Claude/claude-code-sessions/<account>/<team>/`) and lists only the current team's folder; the transcripts themselves are shared. With **Mirror Code sessions to other teams** on, Headroom copies the current team's records into your other teams' folders whenever they change. It writes only to the other teams, never the current one, so Desktop needs no restart. Archived sessions aren't copied (a copy that already exists still gets updated), deletions follow, and a copy newer than its source is left alone. `Headroom --session-sync` shows what a pass would do.
 
@@ -217,6 +222,10 @@ This tool touches your credentials, so the boundaries are spelled out for easy a
 - `~/.cache/headroom/*.json` — only the usage numbers it needs, **never any token**
 - `~/.config/headroom/config.json` — template generated on first run with `0600` permissions; loose permissions are tightened at startup
 - With session mirroring on: copies of session records in your **other** teams' folders under `claude-code-sessions/` — never the current team's
+
+**What it presses**
+
+- Only to switch Claude Desktop's team (an account click, or auto-switch at the threshold): ⌘⌃S, sent to Desktop's process alone — never to another app, and no keystrokes are read
 
 **What it never does**: read browser data, upload anything, or modify your login state (`codex doctor` is the official refresh flow — identical to typing it yourself).
 
