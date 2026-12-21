@@ -42,6 +42,8 @@ final class SettingsWindowController: NSWindowController {
     private let litellmNote = NSTextField(labelWithString: "")
     private var litellmNoteRow: NSView!
     private var teamPollTimer: Timer?
+    private let desktopSection = DesktopSettingsSection()
+    private var desktopRow: NSGridRow!
     private var hasShownOnce = false
 
     init() {
@@ -201,6 +203,7 @@ final class SettingsWindowController: NSWindowController {
 
         let grid = NSGridView(views: [
             [gridLabel(L("显示来源", "Sources")), sourceStack],
+            [gridLabel(L("Claude 桌面端", "Claude Desktop")), desktopSection],
             [gridLabel(L("网关地址", "Gateway URL")), baseURLField],
             [gridLabel(L("网关 API Key", "Gateway API Keys")), keysColumn],
             [gridLabel(L("轮询间隔", "Poll Interval")), pollRow],
@@ -208,6 +211,8 @@ final class SettingsWindowController: NSWindowController {
             [gridLabel(L("界面语言", "Language")), languagePopup],
             [gridLabel(L("开机自启", "Startup")), launchAtLoginCheck],
         ])
+        desktopRow = grid.row(at: 1)
+        desktopSection.onChange = { [weak self] in self?.onTeamAdded?(); self?.fitWindow() }
         grid.rowAlignment = .firstBaseline
         grid.column(at: 0).xPlacement = .trailing
         grid.rowSpacing = 10
@@ -270,6 +275,8 @@ final class SettingsWindowController: NSWindowController {
         codexCheck.state = settings.forProvider("codex").enabled ? .on : .off
 
         rebuildTeamList()
+        desktopRow.isHidden = !DesktopSetup.applies
+        if DesktopSetup.applies { desktopSection.populate() }
         let codexOn = CodexProvider.isLoggedIn
         codexStatus.stringValue = codexOn
             ? L("已登录", "Logged in")
@@ -615,6 +622,10 @@ final class SettingsWindowController: NSWindowController {
                 ]],
                 pollMinutes: max(5, pollField.integerValue),
                 language: ["auto", "zh", "en"][max(0, languagePopup.indexOfSelectedItem)])
+            if DesktopSetup.applies {
+                try Settings.set("aliases", to: desktopSection.mergedAliases(into: Settings.shared.aliases))
+                Settings.reload()
+            }
             if CswapAuto.isInstalled {
                 try CswapAuto.setThreshold(min(99, max(50, autoThresholdField.integerValue)))
             }

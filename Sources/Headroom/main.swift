@@ -13,6 +13,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller = StatusBarController()
         enableLaunchAtLoginOnFirstRun()
         ClaudeClient.applyFeatures()
+        // Desktop features need two permissions; walk a new install (or a new build,
+        // which macOS treats as a new app) through whatever is missing.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            DesktopSetup.runIfNeeded { self?.controller?.refreshAfterSetup() }
+        }
     }
 
     /// A child process outlives its parent unless told otherwise.
@@ -73,6 +78,12 @@ func runDump(refresh: Bool) -> Never {
         : L("跟随在用账号：关（菜单栏显示最紧的那个）", "Follow the account in use: off (the menu bar shows the tightest account)"))
     print(sessionSyncLine())
     print(autoSwitchLine())
+    if DesktopSetup.applies {
+        let yes = L("已允许", "allowed"), no = L("未允许", "not allowed")
+        print(L("桌面端权限：读取 Team 和用量 \(DesktopSetup.canRead ? yes : no)，切换 Team \(DesktopSetup.canSwitch ? yes : no)",
+                "Desktop permissions: read teams and usage \(DesktopSetup.canRead ? yes : no), switch team \(DesktopSetup.canSwitch ? yes : no)")
+              + L("（从终端跑时查的是终端自己的权限）", " (run from a terminal, these are the terminal's own)"))
+    }
     print(launchAtLoginLine())
     check.findings.forEach { print($0.line) }
     print("")

@@ -12,12 +12,18 @@ import SQLite3
 /// item asks the user once ("Always Allow"); a rebuilt Headroom is a new app to macOS
 /// and asks again.
 ///
+/// Background reads never show that dialog: they fail with `.needsPermission` instead,
+/// and the menu / Settings offer an "Allow…" button that calls `authorize()`. A dialog
+/// popping up on its own, every refresh, is what this rules out.
+///
 /// The key and the cookie stay in memory; nothing is written to disk, and the cookie
 /// is only ever sent to claude.ai to read usage.
 enum DesktopCookie {
     static let cookieFile = DesktopApp.dataDir.appendingPathComponent("Cookies")
 
     enum Failure: Error, Equatable {
+        /// Not allowed yet (or a rebuild dropped the allowance); only `authorize()` asks.
+        case needsPermission
         case notSignedIn
         /// The keychain refused: denied, or no such item.
         case keychain(OSStatus)
@@ -25,6 +31,8 @@ enum DesktopCookie {
 
         var message: String {
             switch self {
+            case .needsPermission:
+                return L("需要允许 Headroom 读取桌面端登录（菜单里点「允许」）", "Headroom needs permission to read Desktop's sign-in (choose Allow… in the menu)")
             case .notSignedIn:
                 return L("桌面端没登录 claude.ai", "Claude Desktop isn't signed in to claude.ai")
             case .keychain(let status):
@@ -41,15 +49,28 @@ enum DesktopCookie {
     /// Derived once per run, so the keychain is asked once per run at most.
     private static var aesKey: Data?
 
-    /// The current `sessionKey`. Blocking (keychain prompt on first use); off the main thread.
-    static func sessionKey() -> Result<String, Failure> {
+    /// Whether the keychain key can be read without asking. Cheap once allowed.
+    static var isAllowed: Bool {
+        if case .success = storageKey(interactive: false) { return true }
+        return false
+    }
+
+    /// Asks macOS (its own dialog, "Always Allow" recommended), then checks the cookie.
+    /// Only on an explicit click. Blocking; off the main thread.
+    static func authorize() -> Result<Void, Failure> {
+        sessionKey(interactive: true).map { _ in () }
+    }
+
+    /// The current `sessionKey`. Blocking; off the main thread. `interactive: false`
+    /// (every background refresh) never shows a dialog.
+    static func sessionKey(interactive: Bool = false) -> Result<String, Failure> {
         let encrypted: Data
         switch readEncryptedCookie(name: "sessionKey") {
         case .success(let value): encrypted = value
         case .failure(let failure): return .failure(failure)
         }
         let key: Data
-        switch storageKey() {
+        switch storageKey(interactive: interactive) {
         case .success(let value): key = value
         case .failure(let failure): return .failure(failure)
         }
@@ -68,9 +89,13 @@ enum DesktopCookie {
 
     // MARK: - Keychain
 
-    private static func storageKey() -> Result<Data, Failure> {
+    private static func storageKey(interactive: Bool) -> Result<Data, Failure> {
         lock.lock(); defer { lock.unlock() }
         if let aesKey { return .success(aesKey) }
+        // The keychain's own "allow access" dialog belongs to the legacy ACL, which only
+        // this switch keeps quiet (process-wide, hence under the lock).
+        if !interactive { SecKeychainSetUserInteractionAllowed(false) }
+        defer { if !interactive { SecKeychainSetUserInteractionAllowed(true) } }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "Claude Safe Storage",
@@ -80,6 +105,9 @@ enum DesktopCookie {
         ]
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecInteractionNotAllowed || (!interactive && status == errSecAuthFailed) {
+            return .failure(.needsPermission)
+        }
         guard status == errSecSuccess, let password = item as? Data else { return .failure(.keychain(status)) }
         // Chromium on macOS: PBKDF2-SHA1, salt "saltysalt", 1003 rounds, 16-byte key.
         var derived = Data(count: kCCKeySizeAES128)

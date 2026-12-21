@@ -246,6 +246,26 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
+        // Desktop features waiting on a permission: say so at the top, one click away.
+        if DesktopSetup.applies {
+            var setup: [NSMenuItem] = []
+            if !DesktopSetup.canRead {
+                setup.append(NSMenuItem(title: "⚠ " + L("允许读取桌面端的 Team 和用量…", "Allow Reading Desktop's Teams and Usage…"),
+                                        action: #selector(allowReadClicked), keyEquivalent: ""))
+            }
+            if !DesktopSetup.canSwitch {
+                setup.append(NSMenuItem(title: "⚠ " + L("允许切换桌面端的 Team…", "Allow Switching Desktop's Team…"),
+                                        action: #selector(grantPermissionClicked), keyEquivalent: ""))
+            }
+            for item in setup {
+                item.target = self
+                item.attributedTitle = NSAttributedString(string: item.title, attributes: [
+                    .foregroundColor: NSColor.systemOrange, .font: NSFont.menuFont(ofSize: 12)])
+                menu.addItem(item)
+            }
+            if !setup.isEmpty { menu.addItem(.separator()) }
+        }
+
         let shown = visibleAccounts
         if shown.isEmpty {
             menu.addItem(info(L("没有已登录的账号", "No logged-in accounts"), size: 12))
@@ -370,13 +390,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         if client == .desktop {
             if DesktopApp.state() != nil {
                 submenu.addItem(desktopAutoSwitchItem())
-                if Settings.shared.autoSwitch, !DesktopSwitch.mayPostKeys {
-                    let grantItem = NSMenuItem(title: L("授权 Headroom 按桌面端的切换快捷键…",
-                                                        "Allow Headroom to press Desktop's switch shortcut…"),
-                                               action: #selector(grantPermissionClicked), keyEquivalent: "")
-                    grantItem.target = self
-                    submenu.addItem(grantItem)
-                }
 
                 let syncItem = NSMenuItem(title: L("会话列表同步到其他 team", "Mirror Code sessions to other teams"),
                                           action: #selector(sessionSyncClicked), keyEquivalent: "")
@@ -623,6 +636,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func refreshClicked() { refresh() }
 
+    /// After a permission was just given: drop the old errors and fetch again.
+    func refreshAfterSetup() {
+        refreshIssues = [:]
+        refresh()
+    }
+
     /// Writes a .command file and hands it to Terminal to run `claude auth login`.
     /// Not AppleScript-driving Terminal — that would trigger an extra Automation permission prompt.
     @objc private func reloginClicked(_ sender: NSMenuItem) {
@@ -729,14 +748,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                     }
                 }
             } else {
-                showAlert(.informational, L("先允许 Headroom 替你切", "Allow Headroom to Switch"),
-                          L("Headroom 靠按桌面端的「切换组织」快捷键（⌘⌃S）切 team，这要在「系统设置 → 隐私与安全性 → 辅助功能」里允许 Headroom。"
-                                + "允许之后点这里就能切到 \(account.displayName)。",
-                            "Headroom switches Desktop's team by pressing its Switch organization shortcut (⌘⌃S), which needs"
-                                + " Headroom allowed under System Settings → Privacy & Security → Accessibility. Once allowed,"
-                                + " clicking here switches to \(account.displayName)."))
-                DesktopSwitch.requestPermission()
-                DesktopSwitch.openPermissionSettings()
+                DesktopSetup.allowSwitch()
             }
             return
         }
@@ -768,18 +780,25 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         let turningOn = !CswapAuto.enabled
         writeSetting("autoSwitch", turningOn)
         if turningOn, ClaudeClient.current == .desktop, !DesktopSwitch.mayPostKeys {
-            DesktopSwitch.requestPermission()
+            DesktopSetup.allowSwitch()
         }
     }
 
     @objc private func grantPermissionClicked() {
-        DesktopSwitch.requestPermission()
-        DesktopSwitch.openPermissionSettings()
+        DesktopSetup.allowSwitch()
+    }
+
+    @objc private func allowReadClicked() {
+        DesktopSetup.allowRead { [weak self] ok in
+            guard ok, let self else { return }
+            self.refreshIssues = [:]
+            self.refresh()
+        }
     }
 
     /// Same `autoSwitch` key as the CLI's item; in Desktop mode it drives `DesktopAutoSwitch`.
     private func desktopAutoSwitchItem() -> NSMenuItem {
-        var title = L("额度快满时自动切 team", "Auto-switch teams near limits")
+        var title = L("额度快满时自动切 team（实验）", "Auto-switch teams near limits (experimental)")
         if Settings.shared.autoSwitch, !DesktopSwitch.mayPostKeys {
             title += L("（未授权，切不了）", " (not allowed yet)")
         }

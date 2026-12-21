@@ -140,6 +140,13 @@ Two caveats: this relies on Desktop's internal layout, which an app update may c
 
 ### Claude Desktop (with "I'm using: Claude Desktop")
 
+**First run**: Headroom walks you through two permissions; both can wait (the menu keeps an orange "Allow…" entry at the top, and Settings → Claude Desktop has them too):
+
+1. **Read Desktop's teams and usage**: macOS asks whether Headroom may use "Claude Safe Storage" from the keychain — enter your login password and choose **Always Allow** (plain Allow asks every time). Headroom never shows this on its own during refreshes; only when you click Allow….
+2. **Switch Desktop's team**: turn Headroom on under System Settings → Privacy & Security → Accessibility. If Headroom is listed and on but doesn't work, remove it with − and add it back with +.
+
+Headroom is signed locally, so **every upgrade or rebuild needs both again**; Headroom asks again on its own. Team names default to the cswap alias or the team name minus its parenthetical, and can be changed in Settings.
+
 Uses Desktop's own claude.ai sign-in: the team list is the one Desktop switches between, and each team's usage comes from `claude.ai/api/organizations/<team>/usage` — the same numbers as Desktop's Settings → Usage. No cswap, no per-team login.
 
 The sign-in is Desktop's `sessionKey` cookie, stored encrypted with a key kept in the keychain as "Claude Safe Storage". macOS asks the first time Headroom reads it — choose Always Allow; a rebuilt Headroom is asked again. The cookie is used in memory and sent only to claude.ai, never written to disk; `~/.cache/headroom/desktop.json` holds usage numbers only. When it can't be read (not allowed, Desktop signed out) the menu falls back to the cswap / config-dir rows.

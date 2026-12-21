@@ -64,9 +64,23 @@ enum ProviderRegistry {
 
     static func readAllAccounts() -> [Account] {
         let aliases = Settings.shared.aliases
-        return all.flatMap { $0.readAccounts() }.map { account in
+        let accounts = all.flatMap { $0.readAccounts() }.map { account in
             var account = account
             if let alias = aliases[account.key] { account.alias = alias }
+            return account
+        }
+        // Desktop's rows carry full team names ("Meshy-invite only(Primary 1)"). Without an
+        // alias of their own, take the short name the same team already goes by here
+        // (cswap alias, `.claude-<name>` dir), else the team name minus its parenthetical.
+        return accounts.map { account in
+            guard account.providerID == "claude-desktop", account.alias == nil, let org = account.org else { return account }
+            var account = account
+            let twin = accounts.first {
+                ($0.providerID == "claude-swap" || $0.providerID == "claude-code")
+                    && $0.sameOrg(as: account) && $0.displayName != $0.org
+            }
+            let trimmed = org.replacingOccurrences(of: #"\s*\([^)]*\)\s*$"#, with: "", options: .regularExpression)
+            account.alias = twin?.displayName ?? (trimmed.isEmpty ? nil : trimmed)
             return account
         }
     }

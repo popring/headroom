@@ -140,6 +140,13 @@ Claude 桌面端和 Claude Code CLI 各有一份登录：桌面端在 app 里按
 
 ### Claude 桌面端（选「我在用：桌面端」时）
 
+**第一次用**：装好打开后，Headroom 会带你走两步授权，都可以之后再做（菜单顶部会一直留着橙色的「允许…」入口，设置 →「Claude 桌面端」里也有）：
+
+1. **读取桌面端的 Team 和用量**：系统会问能不能使用钥匙串里的「Claude Safe Storage」，输入电脑登录密码后点 **「始终允许」**（只点「允许」以后每次都会再问）。Headroom 平时刷新从不弹这个窗，只在你点「允许…」时才问。
+2. **切换桌面端的 Team**：在「系统设置 → 隐私与安全性 → 辅助功能」里打开 Headroom。列表里已经有 Headroom、开关也开着却不管用时，先 − 删掉再 + 加回。
+
+Headroom 是本地签名的，**每次升级或重新编译都要把这两步再做一次**，Headroom 会自动再提示。Team 的显示名默认取自 cswap 别名或 Team 名（去掉括号部分），可以在设置里改。
+
 直接用桌面端自己的 claude.ai 登录：Team 列表就是桌面端能切换的那几个，每个 Team 的用量取自 `claude.ai/api/organizations/<team>/usage`，和桌面端设置页里看到的同源。不需要 cswap，也不需要每个 Team 单独登录。
 
 登录取自桌面端的 cookie（`sessionKey`），它是加密存的，密钥在钥匙串的「Claude Safe Storage」里。Headroom 第一次读时系统会问，点「始终允许」；Headroom 每次重新编译后要再允许一次。cookie 只在内存里用、只发给 claude.ai，不写盘；`~/.cache/headroom/desktop.json` 只存用量数字。读不到时（没允许、桌面端没登录），菜单退回显示 cswap / 配置目录的数据。

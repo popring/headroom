@@ -24,8 +24,6 @@ enum ClaudeClient: String {
     static func applyFeatures() {
         CswapAuto.reconcile()
         DesktopSessionSync.reconcile()
-        // macOS shows its own prompt once per build; later calls are no-ops.
-        if DesktopAutoSwitch.isActive, !DesktopSwitch.mayPostKeys { DesktopSwitch.requestPermission() }
     }
 }
 
