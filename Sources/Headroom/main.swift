@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             DesktopSetup.runIfNeeded { self?.controller?.refreshAfterSetup() }
         }
+        Updater.start { [weak self] release in self?.controller?.updateFound(release) }
     }
 
     /// A child process outlives its parent unless told otherwise.
@@ -316,6 +317,33 @@ if args.contains("--desktop-dialog") {
         print("[\(b.dialog)] \(b.title)" + (DesktopSwitch.isConfirm(b.title) ? L("  ← 会点这个", "  ← would press") : ""))
     }
     exit(0)
+}
+
+/// `--check-update` / `--update`: what the menu's update items do, without UI. `--update`
+/// replaces this .app in place and leaves restarting it to you.
+if args.contains("--check-update") || args.contains("--update") {
+    setvbuf(stdout, nil, _IONBF, 0)
+    _ = NSApplication.shared
+    var checked: Result<Updater.Release?, Updater.UpdateError>?
+    Updater.check { checked = $0 }
+    while checked == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+    switch checked! {
+    case .failure(let error):
+        print("error: " + L("检查更新失败：", "couldn't check for updates: ") + error.message); exit(1)
+    case .success(nil):
+        print(L("已是最新：\(AppInfo.version)", "Up to date: \(AppInfo.version)")); exit(0)
+    case .success(let release?):
+        print(L("有新版本：\(release.version)（当前 \(AppInfo.version)）\n下载：\(release.zip)",
+                "Newer version: \(release.version) (this is \(AppInfo.version))\nDownload: \(release.zip)"))
+        guard args.contains("--update") else { exit(0) }
+        var installed: Result<Void, Updater.UpdateError>?
+        DispatchQueue.global().async { installed = Updater.install(release) }
+        while installed == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+        if case .failure(let error) = installed! { print("error: " + error.message); exit(1) }
+        print(L("已装好 \(release.version)：\(Bundle.main.bundlePath)，重启 Headroom 生效",
+                "Installed \(release.version) at \(Bundle.main.bundlePath); restart Headroom to use it"))
+        exit(0)
+    }
 }
 
 /// `--dump-menu`: build the menu and print it as text, without showing anything to

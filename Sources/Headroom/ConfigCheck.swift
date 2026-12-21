@@ -60,8 +60,8 @@ enum ConfigCheck {
         }
         for key in settings.unknownKeys {
             findings.append(Finding(isError: false, text: L(
-                "config.json 里的 \(key) 没有任何地方读它（拼错了？）。顶层可用的键：pollMinutes、language、aliases、providers、claudeClient、syncDesktopSessions、followInUse、autoSwitch；自己的备注用 _ 开头",
-                "nothing reads \(key) in config.json (a typo?). Top-level keys: pollMinutes, language, aliases, providers, claudeClient, syncDesktopSessions, followInUse, autoSwitch; start your own notes with _")))
+                "config.json 里的 \(key) 没有任何地方读它（拼错了？）。顶层可用的键：pollMinutes、language、aliases、providers、claudeClient、syncDesktopSessions、followInUse、autoSwitch、checkUpdates；自己的备注用 _ 开头",
+                "nothing reads \(key) in config.json (a typo?). Top-level keys: pollMinutes, language, aliases, providers, claudeClient, syncDesktopSessions, followInUse, autoSwitch, checkUpdates; start your own notes with _")))
         }
         if let inUse = AccountSelection.inUse(among: accounts) {
             resolution.append(L("在用：\(inUse.displayName)  [\(inUse.key)]", "In use: \(inUse.displayName)  [\(inUse.key)]"))

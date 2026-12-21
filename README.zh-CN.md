@@ -24,6 +24,7 @@
 - **额度告警**：正在用的账号快到上限时发系统通知，不用等到 100% 才发现
 - **永远知道数据多新**：每份数据都标注「多久之前取的」，超过 10 分钟标「已过期」—— 宁可让你看见「3 分钟前」，也不假装实时
 - **中英双语**：界面默认跟随系统语言，也可在设置里强制指定
+- **检查更新**：每天看一次 GitHub 上有没有新版本，有就在菜单顶部提示、发一次通知；点「更新到…」下载、校验、替换、重启一步完成（不会自己偷偷装：装完新版要重新给两项授权，你得在场）。菜单底部也有「检查更新…」
 - **无遥测**：不上传任何东西，只跟各家厂商自己的接口通信，全部代码 1000 行出头，自己就能审计
 
 ## 安装
@@ -52,6 +53,7 @@
   "syncDesktopSessions": false,
   "followInUse": true,
   "autoSwitch": false,
+  "checkUpdates": true,
   "aliases": { "codex:codex": "work", "claude-swap:3": "eng" },
   "providers": {
     "claude-code": { "enabled": true },
@@ -69,7 +71,7 @@
 }
 ```
 
-不想看的来源把 `enabled` 改成 `false`，那一组会整个消失（连刷新都不会跑）。`language` 支持 `auto`（跟随系统）/ `zh` / `en`。LiteLLM 的 `keys` 列出同一个网关上的每个 key，每个 key 单独一行；`name` 可省（省了就用网关的 `key_alias`，再没有就显示 `…` 加末 4 位）。每个 key 的账号 key 是 `litellm:<id>`，`<id>` 是 key 的末 4 位（撞了就加 `-2`、`-3`），所以改名不影响 alias。顶层单个 `apiKey`（旧写法）仍然有效，在设置面板点保存会改写成 `keys`。`pollMinutes` 下限 5 分钟 —— 原因见下方「两个设计取舍」。`claudeClient` 填 `desktop` 或 `cli`，就是菜单里的「我在用」，见下方「桌面端还是命令行」；不写的话，装了 cswap 的按 `cli`，其余登录过 Claude 桌面端的按 `desktop`。`syncDesktopSessions` 打开会话同步（只在桌面端客户端下运行）。`followInUse`（默认 `true`）让菜单栏显示在用的账号，`false` 则显示最紧的那个。`autoSwitch` 让 `cswap auto` 常驻（只在命令行客户端下运行）。这四项就是菜单里的开关，点菜单写的也是同一个键。`aliases` 给账号改显示名（菜单和菜单栏都生效，适合藏掉邮箱、组织名），key 是 `--dump` 输出里 `[...]` 中的那串；cswap 槽位也会读 `cswap alias`。
+不想看的来源把 `enabled` 改成 `false`，那一组会整个消失（连刷新都不会跑）。`language` 支持 `auto`（跟随系统）/ `zh` / `en`。LiteLLM 的 `keys` 列出同一个网关上的每个 key，每个 key 单独一行；`name` 可省（省了就用网关的 `key_alias`，再没有就显示 `…` 加末 4 位）。每个 key 的账号 key 是 `litellm:<id>`，`<id>` 是 key 的末 4 位（撞了就加 `-2`、`-3`），所以改名不影响 alias。顶层单个 `apiKey`（旧写法）仍然有效，在设置面板点保存会改写成 `keys`。`pollMinutes` 下限 5 分钟 —— 原因见下方「两个设计取舍」。`claudeClient` 填 `desktop` 或 `cli`，就是菜单里的「我在用」，见下方「桌面端还是命令行」；不写的话，装了 cswap 的按 `cli`，其余登录过 Claude 桌面端的按 `desktop`。`syncDesktopSessions` 打开会话同步（只在桌面端客户端下运行）。`followInUse`（默认 `true`）让菜单栏显示在用的账号，`false` 则显示最紧的那个。`autoSwitch` 让 `cswap auto` 常驻（只在命令行客户端下运行）。这四项就是菜单里的开关，点菜单写的也是同一个键。`checkUpdates`（默认 `true`）设成 `false` 就不再每天查新版本。`aliases` 给账号改显示名（菜单和菜单栏都生效，适合藏掉邮箱、组织名），key 是 `--dump` 输出里 `[...]` 中的那串；cswap 槽位也会读 `cswap alias`。
 
 ### 让 AI 帮你配置和排查
 
@@ -93,6 +95,7 @@ Headroom 的配置文件在 ~/.config/headroom/config.json（尊重 XDG_CONFIG_H
 | 额度快满自动切号 | `"autoSwitch": true` / `false` |
 | 切号阈值、要盯的模型 | `cswap config set autoswitch.threshold 85`、`cswap config set autoswitch.model Fable` —— 正在运行的 Headroom 会用新值重启它的 `cswap auto` |
 | 开机自启 | `Headroom --launch-at-login on` / `off`（这是 macOS 的登录项，所以不在 config.json 里） |
+| 检查 / 安装更新 | `Headroom --check-update`、`Headroom --update`（替换 .app，重启后生效）；关掉每日检查：`"checkUpdates": false` |
 | 加一个 Claude team | 建 `~/.claude-<名字>` 目录，再用 `CLAUDE_CONFIG_DIR=~/.claude-<名字> claude` 登录一次 —— 登录本身要你在浏览器里完成 |
 | 切命令行的号 | `cswap switch <槽位>`（点账号做的就是这个） |
 
@@ -229,10 +232,11 @@ token 过期时（401）会自动跑一次 `codex doctor` —— 它用 refresh_
 **发到哪**
 
 - `https://claude.ai/api/organizations`、`…/<team>/usage` —— 带桌面端的 claude.ai 登录 cookie，只读用量（仅桌面端模式）
+- `https://api.github.com/repos/popring/headroom/releases/latest` —— 每天查一次新版本，不带任何凭证；点更新时再从 GitHub 下载那个版本的 zip
 - `https://chatgpt.com/backend-api/wham/usage` —— 带 Codex token（和 Codex CLI 自己发的是同一个请求）
 - `{你配置的 baseURL}/key/info` —— 带你的网关 key，只发到你自己的网关
 
-**没有第三方、没有遥测、没有分析。** 除上面两个地址外不发任何网络请求。
+**没有第三方、没有遥测、没有分析。** 除上面列出的地址外不发任何网络请求。
 
 **跑什么子进程**
 
@@ -282,6 +286,7 @@ swift run Headroom --dump --refresh    # 先刷新再打印
 swift run Headroom --dump-menu         # 把菜单打成文本，不用点
 swift run Headroom --session-sync      # 看一次会话同步会做什么（加 --apply 才真的同步）
 swift run Headroom --desktop-org       # 打印桌面端当前的 team，以及之后每次变化
+swift run Headroom --check-update      # 看 GitHub 上有没有新版本（--update 直接装）
 "/Applications/Headroom.app/Contents/MacOS/Headroom" --launch-at-login   # 看开机自启的状态；后面加 on / off 就是改
 ```
 

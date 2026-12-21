@@ -24,6 +24,7 @@ You subscribe to Claude Code and Codex, and your company hands you a gateway key
 - **Quota alerts**: a system notification fires when the account you're using approaches its limit — no more discovering it at 100%
 - **Always shows data age**: every reading is labeled with how long ago it was fetched, and anything older than 10 minutes is marked stale — better an honest "3m ago" than fake real-time
 - **Bilingual**: the UI follows your system language (English / Chinese) and can be forced either way in Settings
+- **Update check**: once a day Headroom looks for a newer release on GitHub, and says so at the top of the menu and with one notification; Update to… downloads, verifies, replaces and restarts in one step (never silently: a new version needs the two permissions again, so you should be there). Check for Updates… sits at the bottom of the menu
 - **No telemetry**: nothing is uploaded anywhere; the app only talks to the vendors' own endpoints. The whole thing is ~1000 lines of code you can audit yourself
 
 ## Install
@@ -52,6 +53,7 @@ Behind the panel sits `~/.config/headroom/config.json` (respects `XDG_CONFIG_HOM
   "syncDesktopSessions": false,
   "followInUse": true,
   "autoSwitch": false,
+  "checkUpdates": true,
   "aliases": { "codex:codex": "work", "claude-swap:3": "eng" },
   "providers": {
     "claude-code": { "enabled": true },
@@ -69,7 +71,7 @@ Behind the panel sits `~/.config/headroom/config.json` (respects `XDG_CONFIG_HOM
 }
 ```
 
-Set `enabled` to `false` to hide a source entirely (it won't even be refreshed). `aliases` renames accounts in the menu and menu bar — handy for hiding emails or org names; keys are the `[...]` tags printed by `--dump`, and cswap slots also pick up `cswap alias`. `language` accepts `auto` (follow system) / `zh` / `en`. LiteLLM `keys` lists every key on the one gateway, each shown as its own row; `name` is optional (without it the row uses the gateway's `key_alias`, then `…` plus the last 4 chars). Each key's account key is `litellm:<id>`, where `<id>` is the key's last 4 chars (`-2`, `-3` if two collide), so renaming doesn't break an alias. A single top-level `apiKey` (the older form) still works; Settings → Save rewrites it as `keys`. `pollMinutes` has a floor of 5 — see "Two design trade-offs" below. `claudeClient` is `desktop` or `cli` — the menu's **I'm using** choice, see "Claude Desktop or the CLI" below; leave it out and cswap users get `cli`, everyone else with Claude Desktop signed in gets `desktop`. `syncDesktopSessions` turns session mirroring on (desktop client only). `followInUse` (default `true`) makes the menu bar show the account in use; `false` shows the tightest account instead. `autoSwitch` keeps `cswap auto` running (cli client only). These four are the switches in the menu — clicking one writes the same key.
+Set `enabled` to `false` to hide a source entirely (it won't even be refreshed). `aliases` renames accounts in the menu and menu bar — handy for hiding emails or org names; keys are the `[...]` tags printed by `--dump`, and cswap slots also pick up `cswap alias`. `language` accepts `auto` (follow system) / `zh` / `en`. LiteLLM `keys` lists every key on the one gateway, each shown as its own row; `name` is optional (without it the row uses the gateway's `key_alias`, then `…` plus the last 4 chars). Each key's account key is `litellm:<id>`, where `<id>` is the key's last 4 chars (`-2`, `-3` if two collide), so renaming doesn't break an alias. A single top-level `apiKey` (the older form) still works; Settings → Save rewrites it as `keys`. `pollMinutes` has a floor of 5 — see "Two design trade-offs" below. `claudeClient` is `desktop` or `cli` — the menu's **I'm using** choice, see "Claude Desktop or the CLI" below; leave it out and cswap users get `cli`, everyone else with Claude Desktop signed in gets `desktop`. `syncDesktopSessions` turns session mirroring on (desktop client only). `followInUse` (default `true`) makes the menu bar show the account in use; `false` shows the tightest account instead. `autoSwitch` keeps `cswap auto` running (cli client only). These four are the switches in the menu — clicking one writes the same key. `checkUpdates` (default `true`) set to `false` stops the daily look for a new version.
 
 ### Let an AI configure and troubleshoot it
 
@@ -93,6 +95,7 @@ Everything the menu and the Settings panel can change, an agent can change too:
 | Auto-switch near limits | `"autoSwitch": true` / `false` |
 | Auto-switch threshold, watched models | `cswap config set autoswitch.threshold 85`, `cswap config set autoswitch.model Fable` — a running Headroom restarts its `cswap auto` with the new values |
 | Launch at login | `Headroom --launch-at-login on` / `off` (it's a macOS login item, so it isn't in config.json) |
+| Check for / install an update | `Headroom --check-update`, `Headroom --update` (replaces the .app; restart to use it); no daily check: `"checkUpdates": false` |
 | Add a Claude team | create `~/.claude-<name>`, then log in once with `CLAUDE_CONFIG_DIR=~/.claude-<name> claude` — the login itself needs you in a browser |
 | Switch the CLI's account | `cswap switch <slot>` (what clicking an account does) |
 
@@ -229,10 +232,11 @@ This tool touches your credentials, so the boundaries are spelled out for easy a
 **Where it sends**
 
 - `https://claude.ai/api/organizations`, `…/<team>/usage` — with Desktop's claude.ai sign-in cookie, reading usage only (Desktop mode only)
+- `https://api.github.com/repos/popring/headroom/releases/latest` — once a day, no credentials; on Update, the release's zip from GitHub
 - `https://chatgpt.com/backend-api/wham/usage` — with your Codex token (the identical request the Codex CLI sends)
 - `{your configured baseURL}/key/info` — with your gateway key, only to your own gateway
 
-**No third parties, no telemetry, no analytics.** No network requests beyond the two above.
+**No third parties, no telemetry, no analytics.** No network requests beyond the ones listed above.
 
 **What it executes**
 
@@ -282,6 +286,7 @@ swift run Headroom --dump --refresh    # refresh first, then print
 swift run Headroom --dump-menu         # print the menu as text, nothing to click
 swift run Headroom --session-sync      # what a mirroring pass would do (--apply to do it)
 swift run Headroom --desktop-org       # log the team Claude Desktop is on, and each change
+swift run Headroom --check-update      # is there a newer release on GitHub? (--update installs it)
 "/Applications/Headroom.app/Contents/MacOS/Headroom" --launch-at-login   # report the login item; add on / off to change it
 ```
 

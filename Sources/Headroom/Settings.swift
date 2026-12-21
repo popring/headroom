@@ -43,6 +43,8 @@ struct Settings {
     /// `followInUse` / `autoSwitch` as written; nil when unset.
     var followInUseRaw: Bool?
     var autoSwitchRaw: Bool?
+    /// Look for a newer release on GitHub once a day (`Updater`); on unless turned off.
+    var checkUpdates = true
     /// Top-level keys nothing reads (a typo looks exactly like this), and known keys whose
     /// value has the wrong type — both would otherwise be ignored without a word.
     var unknownKeys: [String] = []
@@ -128,6 +130,7 @@ struct Settings {
             ("syncDesktopSessions", "true or false", { $0 is Bool }),
             ("followInUse", "true or false", { $0 is Bool }),
             ("autoSwitch", "true or false", { $0 is Bool }),
+            ("checkUpdates", "true or false", { $0 is Bool }),
         ]
         let known = Set(shapes.map(\.key))
 
@@ -140,6 +143,7 @@ struct Settings {
             syncDesktopSessions: root["syncDesktopSessions"] as? Bool ?? false,
             followInUseRaw: root["followInUse"] as? Bool,
             autoSwitchRaw: root["autoSwitch"] as? Bool,
+            checkUpdates: root["checkUpdates"] as? Bool ?? true,
             unknownKeys: root.keys.filter { !known.contains($0) && !$0.hasPrefix("_") }.sorted(),
             wrongTypes: shapes.compactMap { shape in
                 root[shape.key].flatMap { shape.fits($0) ? nil : (shape.key, shape.expected) }

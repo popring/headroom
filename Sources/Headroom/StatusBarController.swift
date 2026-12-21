@@ -246,6 +246,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
+        if let release = Updater.available {
+            let item = NSMenuItem(title: "⬆ " + String(format: L("更新到 %@…", "Update to %@…"), release.version),
+                                  action: #selector(updateClicked), keyEquivalent: "")
+            item.target = self
+            item.attributedTitle = NSAttributedString(string: item.title, attributes: [
+                .foregroundColor: NSColor.controlAccentColor, .font: NSFont.menuFont(ofSize: 12)])
+            menu.addItem(item)
+            menu.addItem(.separator())
+        }
+
         // Desktop features waiting on a permission: say so at the top, one click away.
         if DesktopSetup.applies {
             var setup: [NSMenuItem] = []
@@ -337,6 +347,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                                       action: #selector(settingsClicked), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
+
+        let checkItem = NSMenuItem(title: isUpdating ? L("正在更新…", "Updating…") : L("检查更新…", "Check for Updates…"),
+                                   action: isUpdating ? nil : #selector(checkUpdatesClicked), keyEquivalent: "")
+        checkItem.target = self
+        menu.addItem(checkItem)
 
         menu.addItem(.separator())
 
@@ -883,4 +898,76 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func quitClicked() { NSApp.terminate(nil) }
+
+    // MARK: - Updates
+
+    private var isUpdating = false
+
+    /// A newer release turned up in the daily check: rebuild the menu, and say so once per version.
+    func updateFound(_ release: Updater.Release) {
+        if isMenuOpen { rebuildMenu() }
+        let key = "updateNotified-\(release.version)"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        QuotaAlert.post(id: "update", title: String(format: L("Headroom %@ 可以更新了", "Headroom %@ is available"), release.version),
+                        body: L("点菜单顶部的「更新到…」，下载、替换、重启一步完成", "Choose Update to… at the top of the menu; download, replace and restart in one step"))
+    }
+
+    @objc private func checkUpdatesClicked() {
+        Updater.check { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let release?):
+                self.confirmUpdate(release)
+            case .success(nil):
+                self.showAlert(.informational, L("已经是最新版", "You're Up to Date"),
+                               String(format: L("Headroom %@ 就是最新版本。", "Headroom %@ is the latest version."), AppInfo.version))
+            case .failure(let error):
+                self.showAlert(.warning, L("检查更新失败", "Couldn't Check for Updates"), error.message)
+            }
+        }
+    }
+
+    @objc private func updateClicked() {
+        guard let release = Updater.available else { return }
+        confirmUpdate(release)
+    }
+
+    private func confirmUpdate(_ release: Updater.Release) {
+        let alert = NSAlert()
+        alert.messageText = String(format: L("更新到 Headroom %@？", "Update to Headroom %@?"), release.version)
+        let notes = release.notes.count > 700 ? release.notes.prefix(700) + "…" : release.notes
+        alert.informativeText = (notes.isEmpty ? "" : notes + "\n\n")
+            + L("更新会下载新版本、替换当前的 Headroom 并重启。macOS 会把新版本当成新 app：读取桌面端登录、切换 Team 的授权要再给一次，重启后 Headroom 会带你走一遍。",
+                "Updating downloads the new version, replaces this Headroom and restarts it. macOS treats the new version as a new app, so reading Desktop's sign-in and switching teams need permission once more; Headroom walks you through it after the restart.")
+        alert.addButton(withTitle: L("更新并重启", "Update and Restart"))
+        alert.addButton(withTitle: L("查看更新说明", "Release Notes"))
+        alert.addButton(withTitle: L("稍后", "Later"))
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: break
+        case .alertSecondButtonReturn: NSWorkspace.shared.open(release.page); return
+        default: return
+        }
+        isUpdating = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Updater.install(release)
+            DispatchQueue.main.async {
+                self.isUpdating = false
+                switch result {
+                case .success:
+                    Updater.relaunch()
+                case .failure(let error):
+                    let fail = NSAlert()
+                    fail.alertStyle = .warning
+                    fail.messageText = L("更新没装上", "The Update Didn't Install")
+                    fail.informativeText = error.message + L("\n\n当前版本照常可用。", "\n\nThe current version keeps working.")
+                    fail.addButton(withTitle: L("打开下载页", "Open Download Page"))
+                    fail.addButton(withTitle: L("好", "OK"))
+                    NSApp.activate(ignoringOtherApps: true)
+                    if fail.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(release.page) }
+                }
+            }
+        }
+    }
 }
