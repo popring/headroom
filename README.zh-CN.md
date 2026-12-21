@@ -138,6 +138,14 @@ Claude 桌面端和 Claude Code CLI 各有一份登录：桌面端在 app 里按
 
 ## 各来源怎么工作
 
+### Claude 桌面端（选「我在用：桌面端」时）
+
+直接用桌面端自己的 claude.ai 登录：Team 列表就是桌面端能切换的那几个，每个 Team 的用量取自 `claude.ai/api/organizations/<team>/usage`，和桌面端设置页里看到的同源。不需要 cswap，也不需要每个 Team 单独登录。
+
+登录取自桌面端的 cookie（`sessionKey`），它是加密存的，密钥在钥匙串的「Claude Safe Storage」里。Headroom 第一次读时系统会问，点「始终允许」；Headroom 每次重新编译后要再允许一次。cookie 只在内存里用、只发给 claude.ai，不写盘；`~/.cache/headroom/desktop.json` 只存用量数字。读不到时（没允许、桌面端没登录），菜单退回显示 cswap / 配置目录的数据。
+
+> ⚠️ 这是 claude.ai 网页自己用的接口，没有公开，可能会变；变了会在这几行显示报错，不会乱显示。
+
 ### Claude Code
 
 读各配置目录里的 `.claude.json`（`cachedUsageUtilization`），**不碰任何凭证**。刷新靠 `claude -p "/usage" --safe-mode` —— 无头模式能跑斜杠命令，向服务端取实时额度并写回缓存，**不过模型、不花钱**（返回里 `total_cost_usd: 0`、`num_turns: 0`）。
@@ -204,6 +212,7 @@ token 过期时（401）会自动跑一次 `codex doctor` —— 它用 refresh_
 |---|---|---|
 | `~/.claude.json`、`~/.claude*/.claude.json` | 用量缓存与账号元信息，**不含凭证** | 展示 Claude Code 额度 |
 | `~/.claude-swap-backup/cache/usage.json` 等 | claude-swap 自己的采集写入的各槽位用量与 org 元信息，**只读** | 展示 cswap 账号额度 |
+| `~/Library/Application Support/Claude/Cookies` + 钥匙串「Claude Safe Storage」 | **桌面端的 claude.ai 登录 cookie（`sessionKey`）**，仅在「我在用：桌面端」时；解密只在内存里 | 列出桌面端的 Team、取各 Team 用量 |
 | `~/Library/Application Support/Claude/config.json` | 只取 `lastActiveOrgUuid` 和 `lastKnownAccountUuid`。这个文件里还有桌面端加密过的 token 缓存，不使用、不存储 | 知道桌面端当前在哪个 team |
 | `~/Library/Application Support/Claude/claude-code-sessions/` | 桌面端的 Code 会话记录（标题、目录、id，不含对话正文和凭证），**仅在打开会话同步时** | 把会话镜像到其他 team |
 | `~/.codex/auth.json` | **含 OAuth access token** | 仅用作请求 ChatGPT 的 `Authorization` 头 |
@@ -212,6 +221,7 @@ token 过期时（401）会自动跑一次 `codex doctor` —— 它用 refresh_
 
 **发到哪**
 
+- `https://claude.ai/api/organizations`、`…/<team>/usage` —— 带桌面端的 claude.ai 登录 cookie，只读用量（仅桌面端模式）
 - `https://chatgpt.com/backend-api/wham/usage` —— 带 Codex token（和 Codex CLI 自己发的是同一个请求）
 - `{你配置的 baseURL}/key/info` —— 带你的网关 key，只发到你自己的网关
 

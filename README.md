@@ -138,6 +138,14 @@ Two caveats: this relies on Desktop's internal layout, which an app update may c
 
 ## How each source works
 
+### Claude Desktop (with "I'm using: Claude Desktop")
+
+Uses Desktop's own claude.ai sign-in: the team list is the one Desktop switches between, and each team's usage comes from `claude.ai/api/organizations/<team>/usage` — the same numbers as Desktop's Settings → Usage. No cswap, no per-team login.
+
+The sign-in is Desktop's `sessionKey` cookie, stored encrypted with a key kept in the keychain as "Claude Safe Storage". macOS asks the first time Headroom reads it — choose Always Allow; a rebuilt Headroom is asked again. The cookie is used in memory and sent only to claude.ai, never written to disk; `~/.cache/headroom/desktop.json` holds usage numbers only. When it can't be read (not allowed, Desktop signed out) the menu falls back to the cswap / config-dir rows.
+
+> ⚠️ These are claude.ai's own web endpoints, not a published API, and may change; a change shows up as an error on these rows, not as wrong numbers.
+
 ### Claude Code
 
 Reads `.claude.json` (`cachedUsageUtilization`) from each config directory — **never touches credentials**. Refreshing runs `claude -p "/usage" --safe-mode`: headless mode can run slash commands, fetching live quota from the server and writing it back to the cache, **without invoking the model or spending anything** (`total_cost_usd: 0`, `num_turns: 0` in the response).
@@ -204,6 +212,7 @@ This tool touches your credentials, so the boundaries are spelled out for easy a
 |---|---|---|
 | `~/.claude.json`, `~/.claude*/.claude.json` | Usage cache and account metadata, **no credentials** | Show Claude Code quota |
 | `~/.claude-swap-backup/cache/usage.json` etc. | Per-slot usage and org metadata written by claude-swap's own collector, **read-only** | Show cswap account quota |
+| `~/Library/Application Support/Claude/Cookies` + keychain "Claude Safe Storage" | **Desktop's claude.ai sign-in cookie (`sessionKey`)**, Desktop mode only; decrypted in memory only | Listing Desktop's teams and their usage |
 | `~/Library/Application Support/Claude/config.json` | Only `lastActiveOrgUuid` and `lastKnownAccountUuid` are taken. The file also holds Desktop's encrypted token cache, which is never used or stored | Which team Claude Desktop is on |
 | `~/Library/Application Support/Claude/claude-code-sessions/` | Desktop's Code session records (titles, folders, ids — no transcripts, no credentials). **Only with session mirroring on** | Mirror sessions across teams |
 | `~/.codex/auth.json` | **Contains the OAuth access token** | Used solely as the `Authorization` header to ChatGPT |
@@ -212,6 +221,7 @@ This tool touches your credentials, so the boundaries are spelled out for easy a
 
 **Where it sends**
 
+- `https://claude.ai/api/organizations`, `…/<team>/usage` — with Desktop's claude.ai sign-in cookie, reading usage only (Desktop mode only)
 - `https://chatgpt.com/backend-api/wham/usage` — with your Codex token (the identical request the Codex CLI sends)
 - `{your configured baseURL}/key/info` — with your gateway key, only to your own gateway
 
