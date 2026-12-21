@@ -62,12 +62,23 @@ enum DesktopResume {
         // on screen (the user went to another session meanwhile), open it again.
         for _ in 1...3 {
             DesktopSwitch.onMain { _ = NSWorkspace.shared.open(url) }
+            // Send button first; failing that, Return — but only while the focused field
+            // is this very draft, so the key can't land anywhere else.
             var send: AXUIElement?
+            var draftFocused = false
             guard DesktopSwitch.waitUntil(timeout: 12, {
                 send = sendButton(in: claude.processIdentifier)
-                return send != nil
-            }), let send else { continue }
-            AXUIElementPerformAction(send, kAXPressAction as CFString)
+                draftFocused = send == nil && focusedFieldHoldsDraft(in: claude.processIdentifier)
+                return send != nil || draftFocused
+            }) else { continue }
+            if let send {
+                AXUIElementPerformAction(send, kAXPressAction as CFString)
+            } else {
+                DesktopSwitch.bringForward(claude)
+                Thread.sleep(forTimeInterval: 0.3)
+                guard focusedFieldHoldsDraft(in: claude.processIdentifier) else { continue }
+                DesktopSwitch.pressKey(returnKey, to: claude.processIdentifier)
+            }
             var helper: String?
             if DesktopSwitch.waitUntil(timeout: 15, {
                 helper = DesktopLog.turnStarted(since: opened, excluding: known)
@@ -78,6 +89,18 @@ enum DesktopResume {
         }
         return .failed(L("打开了续接会话，但没能把它发出去（草稿还留在桌面端里，可以手动发送）",
                          "opened the resume session but couldn't send it (the draft is still in Desktop; send it by hand)"))
+    }
+
+    /// kVK_Return.
+    private static let returnKey: CGKeyCode = 36
+
+    /// Whether the field with keyboard focus in Desktop is the resume draft.
+    static func focusedFieldHoldsDraft(in pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let element = focused else { return false }
+        return string(element as! AXUIElement, kAXValueAttribute)?.contains(marker) == true
     }
 
     /// The Send button belonging to the composer that holds `marker`: found by walking
