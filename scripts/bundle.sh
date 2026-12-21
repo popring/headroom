@@ -56,8 +56,19 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Local ad-hoc signing so Gatekeeper doesn't block every launch.
-codesign --force --deep --sign - "$APP" 2>/dev/null || echo "   (ad-hoc signing skipped; local runs unaffected)"
+# Sign with a stable identity when this keychain has one, so macOS keeps Headroom's
+# Accessibility and keychain permissions across rebuilds and upgrades: it then knows the
+# app by bundle id + certificate. An ad-hoc signature is known by its hash, which every
+# build changes, so each build would have to be allowed again. The release identity is a
+# self-signed certificate; it needs no Apple account and no trust setting for this.
+SIGN_IDENTITY="${HEADROOM_SIGN_IDENTITY:-Headroom Local Signing}"
+if security find-identity -p codesigning | grep -qF "\"$SIGN_IDENTITY\""; then
+    echo "==> Signing with \"$SIGN_IDENTITY\""
+    codesign --force --deep --sign "$SIGN_IDENTITY" "$APP"
+else
+    echo "==> Signing ad-hoc (no \"$SIGN_IDENTITY\" in the keychain): each build must be allowed again"
+    codesign --force --deep --sign - "$APP" 2>/dev/null || echo "   (ad-hoc signing skipped; local runs unaffected)"
+fi
 
 echo "==> Done: $APP"
 echo "   Try it: open '$APP'"

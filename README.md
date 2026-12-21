@@ -24,7 +24,7 @@ You subscribe to Claude Code and Codex, and your company hands you a gateway key
 - **Quota alerts**: a system notification fires when the account you're using approaches its limit — no more discovering it at 100%
 - **Always shows data age**: every reading is labeled with how long ago it was fetched, and anything older than 10 minutes is marked stale — better an honest "3m ago" than fake real-time
 - **Bilingual**: the UI follows your system language (English / Chinese) and can be forced either way in Settings
-- **Update check**: once a day Headroom looks for a newer release on GitHub, and says so at the top of the menu and with one notification; Update to… downloads, verifies, replaces and restarts in one step (never silently: a new version needs the two permissions again, so you should be there). Check for Updates… sits at the bottom of the menu
+- **Update check**: once a day Headroom looks for a newer release on GitHub, and says so at the top of the menu and with one notification; Update to… downloads, verifies, replaces and restarts in one step (never silently: you should be there when it restarts). Check for Updates… sits at the bottom of the menu
 - **No telemetry**: nothing is uploaded anywhere; the app only talks to the vendors' own endpoints. The whole thing is ~1000 lines of code you can audit yourself
 
 ## Install
@@ -35,7 +35,9 @@ Requires macOS 13+ and Swift 6 (Command Line Tools is enough — **no full Xcode
 ./scripts/bundle.sh && cp -R "build/Headroom.app" ~/Applications/
 ```
 
-Or grab a prebuilt `.app` from [Releases](../../releases).
+Or grab a prebuilt `.app` from [Releases](../../releases). On first launch macOS says it can't verify the developer: right-click the app → Open, or allow it under System Settings → Privacy & Security.
+
+**Signing and permissions.** Releases from v0.11.0 on are signed with one fixed self-signed certificate, so macOS recognizes each new version as the same app: upgrades keep the Accessibility and keychain permissions. Moving from v0.10.0 or earlier to v0.11.0 asks for them one last time. A build of your own is signed with the certificate named by `HEADROOM_SIGN_IDENTITY` (default `Headroom Local Signing`) when your keychain has one, and ad-hoc otherwise; an ad-hoc build is a new app to macOS each time, so every rebuild needs both permissions again. To get a stable identity of your own, create a code-signing certificate with that name in Keychain Access → Certificate Assistant → Create a Certificate (type Code Signing).
 
 Launch at login: Settings panel → Startup (or System Settings → General → Login Items).
 
@@ -125,7 +127,7 @@ Claude Desktop and the Claude Code CLI keep separate logins: Desktop signs in pe
 
 **How Desktop's team gets switched.** Desktop has no way to switch teams from outside, but it has a Switch organization shortcut, ⌘⌃S, that moves to the next team in its list. Headroom presses that: it brings Desktop forward, presses once, checks whether the team in `config.json` changed, presses again until it is on the target, then hands focus back to the app you were in. So:
 
-- Headroom has to be allowed under System Settings → Privacy & Security → Accessibility (macOS asks when auto-switch is turned on). Headroom is signed locally, so **every rebuild or upgrade has to be allowed again** (the old Headroom entry still looks switched on but no longer counts: remove it with −, then add Headroom.app back with +); until it is, the menu item says it isn't allowed and `--dump` prints a warning.
+- Headroom has to be allowed under System Settings → Privacy & Security → Accessibility (macOS asks when auto-switch is turned on). A build signed ad-hoc has to be allowed again after every rebuild, and so does the first v0.11.0 after an older one (see Install → Signing and permissions); when that happens the old Headroom entry still looks switched on but no longer counts: remove it with −, then add Headroom.app back with +; until it is, the menu item says it isn't allowed and `--dump` prints a warning.
 - Desktop comes to the front for a moment. With session mirroring (below) on, one mirroring pass runs before the first press, so the target team already lists every session.
 - **Switching teams stops every running task in Desktop** (Desktop's own doing). So Headroom:
   - **waits for running tasks to finish**: at the threshold, if any task is still running it looks again every 30 seconds and switches once they're done; at 100% it doesn't wait, since the tasks are stuck anyway.
@@ -148,11 +150,11 @@ Two caveats: this relies on Desktop's internal layout, which an app update may c
 1. **Read Desktop's teams and usage**: macOS asks whether Headroom may use "Claude Safe Storage" from the keychain — enter your login password and choose **Always Allow** (plain Allow asks every time). Headroom never shows this on its own during refreshes; only when you click Allow….
 2. **Switch Desktop's team**: turn Headroom on under System Settings → Privacy & Security → Accessibility. If Headroom is listed and on but doesn't work, remove it with − and add it back with +.
 
-Headroom is signed locally, so **every upgrade or rebuild needs both again**; Headroom asks again on its own. Team names default to the cswap alias or the team name minus its parenthetical, and can be changed in Settings.
+Upgrades from v0.11.0 on keep both. An ad-hoc build of your own needs both again after every rebuild (see Install → Signing and permissions); Headroom asks again on its own. Team names default to the cswap alias or the team name minus its parenthetical, and can be changed in Settings.
 
 Uses Desktop's own claude.ai sign-in: the team list is the one Desktop switches between, and each team's usage comes from `claude.ai/api/organizations/<team>/usage` — the same numbers as Desktop's Settings → Usage. No cswap, no per-team login.
 
-The sign-in is Desktop's `sessionKey` cookie, stored encrypted with a key kept in the keychain as "Claude Safe Storage". macOS asks the first time Headroom reads it — choose Always Allow; a rebuilt Headroom is asked again. The cookie is used in memory and sent only to claude.ai, never written to disk; `~/.cache/headroom/desktop.json` holds usage numbers only. When it can't be read (not allowed, Desktop signed out) the menu falls back to the cswap / config-dir rows.
+The sign-in is Desktop's `sessionKey` cookie, stored encrypted with a key kept in the keychain as "Claude Safe Storage". macOS asks the first time Headroom reads it — choose Always Allow; an ad-hoc rebuild is asked again. The cookie is used in memory and sent only to claude.ai, never written to disk; `~/.cache/headroom/desktop.json` holds usage numbers only. When it can't be read (not allowed, Desktop signed out) the menu falls back to the cswap / config-dir rows.
 
 > ⚠️ These are claude.ai's own web endpoints, not a published API, and may change; a change shows up as an error on these rows, not as wrong numbers.
 
