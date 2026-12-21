@@ -186,7 +186,8 @@ enum DesktopResume {
     }
 
     /// What the helper session is asked to do. Plain and closed-ended: it sends, reports
-    /// and stops, so it costs one short turn.
+    /// and archives itself, so it costs one short turn and leaves nothing in the sidebar.
+    /// Desktop's archive tool only acts on an explicit user request, hence the wording.
     static func prompt(for sessions: [String], from: String, to: String) -> String {
         let list = sessions.joined(separator: "\n")
         return """
@@ -198,7 +199,9 @@ enum DesktopResume {
         请对上面每个会话各调用一次 send_message（session_id 就用这个 id），消息内容原样用这一句：
         「刚才 Headroom 自动切换了 Claude 桌面端的 team，你正在做的任务被打断了。请先确认中断前做到哪一步，然后从那里继续。」
 
-        全部发完后，用一行报告每个会话的送达结果（delivered / queued / unconfirmed / 失败原因），然后结束，不要做别的事。
+        全部发完后，用一行报告每个会话的送达结果（delivered / queued / unconfirmed / 失败原因）。\
+        报告写完后，调用 archive_session（session_id 用 "self"）归档本会话。我在这里明确要求归档本会话，不用再问我。\
+        除此之外不要做别的事。
         """
     }
 }
