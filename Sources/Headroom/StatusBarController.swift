@@ -681,8 +681,24 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                           L("Claude 桌面端现在就在 \(account.displayName)，不用切",
                             "Claude Desktop is already on \(account.displayName)"))
             } else if let org = account.orgUuid, DesktopSwitch.mayPostKeys {
-                // No "are you sure": a switch stops running turns, and the resume step
-                // starts them again.
+                guard !DesktopResume.isRunning else {
+                    showAlert(.informational, L("正在切换", "Already Switching"),
+                              L("上一次切换还没做完，等它结束再点", "The previous switch is still running; try again when it's done"))
+                    return
+                }
+                // A click is easy to make by mistake, and a switch stops every running
+                // task in Desktop; ask first, and say what will happen to them.
+                let busy = DesktopLog.busySessions().count
+                let confirm = NSAlert()
+                confirm.messageText = String(format: L("把桌面端切到 %@？", "Switch Claude Desktop to %@?"), account.displayName)
+                confirm.informativeText = busy == 0
+                    ? L("现在没有任务在跑。", "No task is running right now.")
+                    : String(format: L("有 %d 个任务正在跑，切换会让桌面端停掉它们；切完 Headroom 会开一个会话让它们从中断处继续。",
+                                       "%d task(s) are running. Switching makes Desktop stop them; afterwards Headroom opens a session that tells them to carry on."), busy)
+                confirm.addButton(withTitle: L("切换", "Switch"))
+                confirm.addButton(withTitle: L("取消", "Cancel"))
+                NSApp.activate(ignoringOtherApps: true)
+                guard confirm.runModal() == .alertFirstButtonReturn else { return }
                 let fromName = inUseAccount?.displayName ?? "?"
                 DispatchQueue.global(qos: .userInitiated).async {
                     let (outcome, resumed) = DesktopResume.switchAndResume(org: org, fromName: fromName,

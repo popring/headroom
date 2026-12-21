@@ -85,9 +85,16 @@ enum DesktopSwitch {
             }
             Thread.sleep(forTimeInterval: 0.4)
             pressKey(sKey, flags: [.maskCommand, .maskControl], to: claude.processIdentifier)
-            // The shortcut asks before switching. Not finding the dialog isn't fatal:
-            // the wait below decides whether the press did anything.
-            _ = waitUntil(timeout: 4) { confirmDialog(in: claude.processIdentifier) }
+            // The shortcut asks before switching. Mirror sessions once more while it
+            // asks — Desktop reads the target team's session list the moment it switches,
+            // so whatever changed since the pass before the press would be missing there.
+            // Not finding the dialog isn't fatal: the wait below decides.
+            var confirm: AXUIElement?
+            if waitUntil(timeout: 6, { confirm = findConfirm(in: claude.processIdentifier); return confirm != nil }),
+               let confirm {
+                DesktopSessionSync.syncNow()
+                AXUIElementPerformAction(confirm, kAXPressAction as CFString)
+            }
 
             let before = current
             guard waitUntil(timeout: perPress, {
@@ -98,7 +105,13 @@ enum DesktopSwitch {
                 return .failed(L("按了 ⌘⌃S，桌面端没切（快捷键变了，或者弹了确认框？）",
                                  "pressed ⌘⌃S and Desktop didn't switch (shortcut changed, or a dialog came up?)"))
             }
-            if current == target { return .switched(presses: press) }
+            if current == target {
+                // A press can leave a second "Switch organization?" behind (another window
+                // heard it too). Left open, the next Return anywhere would switch again.
+                Thread.sleep(forTimeInterval: 1.5)
+                dismissLeftoverDialogs(in: claude.processIdentifier)
+                return .switched(presses: press)
+            }
             if current == start { return .notInDesktop }
             // Desktop reloads after a switch; give it a moment before the next press.
             Thread.sleep(forTimeInterval: 2)
@@ -124,10 +137,23 @@ enum DesktopSwitch {
     private static let confirmWords = ["switch", "切换", "切換", "confirm", "continue", "确认", "確認", "继续"]
     private static let cancelWords = ["cancel", "取消", "close", "关闭", "關閉", "not now"]
 
-    /// Presses the confirm button of the dialog Desktop shows; false while there is none.
-    static func confirmDialog(in pid: pid_t) -> Bool {
-        guard let button = dialogButtons(in: pid).first(where: { isConfirm($0.title) }) else { return false }
-        return AXUIElementPerformAction(button.element, kAXPressAction as CFString) == .success
+    /// The confirm button of the switch dialog Desktop shows; nil while there is none.
+    static func findConfirm(in pid: pid_t) -> AXUIElement? {
+        dialogButtons(in: pid).first(where: { isConfirm($0.title) })?.element
+    }
+
+    /// Cancels every switch dialog still open, in any of Desktop's windows.
+    static func dismissLeftoverDialogs(in pid: pid_t) {
+        let buttons = dialogButtons(in: pid)
+        let dialogs = Set(buttons.filter { isConfirm($0.title) }.map(\.dialog))
+        for button in buttons where dialogs.contains(button.dialog) && isCancel(button.title) {
+            AXUIElementPerformAction(button.element, kAXPressAction as CFString)
+        }
+    }
+
+    static func isCancel(_ title: String) -> Bool {
+        let t = title.lowercased()
+        return cancelWords.contains(where: t.contains)
     }
 
     static func isConfirm(_ title: String) -> Bool {
