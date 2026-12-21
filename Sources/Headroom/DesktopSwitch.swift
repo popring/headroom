@@ -1,9 +1,12 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 
 /// Switches Claude Desktop's team from outside, the one way the app itself offers: its
 /// "Switch organization" shortcut, ⌘⌃S, which moves Desktop to the *next* team in its
-/// own list. Pressing it until `config.json` names the target reaches any team.
+/// own list. Pressing it until `config.json` names the target reaches any team. Each
+/// press opens Desktop's "Switch organization?" confirmation; Headroom finds its confirm
+/// button through the accessibility tree and presses it.
 ///
 /// Sending a keystroke to another app needs macOS's permission to control the computer
 /// (System Settings → Privacy & Security → Accessibility). Without it nothing is sent.
@@ -16,11 +19,15 @@ enum DesktopSwitch {
     /// keymap); if Desktop ever moves it, the press changes nothing and we give up.
     private static let sKey: CGKeyCode = 1
 
-    static var mayPostKeys: Bool { CGPreflightPostEventAccess() }
+    /// Both halves of the Accessibility grant: posting the keystroke, and reading and
+    /// pressing the confirmation dialog.
+    static var mayPostKeys: Bool { CGPreflightPostEventAccess() && AXIsProcessTrusted() }
 
     /// Shows macOS's own "Headroom would like to control this computer" prompt, once per
     /// build; after that the user has to tick it in System Settings.
     static func requestPermission() {
+        let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
         _ = CGRequestPostEventAccess()
     }
 
@@ -60,6 +67,10 @@ enum DesktopSwitch {
         guard let claude = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
         else { return .notRunning }
 
+        // Sessions follow you across the switch only if their records are already in
+        // the target team's folder; the background mirror can be up to a minute behind.
+        DesktopSessionSync.syncNow()
+
         let previous = onMain { NSWorkspace.shared.frontmostApplication }
         defer { if let previous, previous.bundleIdentifier != bundleID { bringForward(previous) } }
 
@@ -74,6 +85,9 @@ enum DesktopSwitch {
             }
             Thread.sleep(forTimeInterval: 0.4)
             pressSwitchShortcut(to: claude.processIdentifier)
+            // The shortcut asks before switching. Not finding the dialog isn't fatal:
+            // the wait below decides whether the press did anything.
+            _ = waitUntil(timeout: 4) { confirmDialog(in: claude.processIdentifier) }
 
             let before = current
             guard waitUntil(timeout: perPress, {
@@ -102,6 +116,73 @@ enum DesktopSwitch {
             event.postToPid(pid)
             Thread.sleep(forTimeInterval: 0.05)
         }
+    }
+
+    // MARK: - The confirmation dialog
+
+    /// Words on the dialog's buttons, in the languages Desktop is likely to be in.
+    private static let confirmWords = ["switch", "切换", "切換", "confirm", "continue", "确认", "確認", "继续"]
+    private static let cancelWords = ["cancel", "取消", "close", "关闭", "關閉", "not now"]
+
+    /// Presses the confirm button of the dialog Desktop shows; false while there is none.
+    static func confirmDialog(in pid: pid_t) -> Bool {
+        guard let button = dialogButtons(in: pid).first(where: { isConfirm($0.title) }) else { return false }
+        return AXUIElementPerformAction(button.element, kAXPressAction as CFString) == .success
+    }
+
+    static func isConfirm(_ title: String) -> Bool {
+        let t = title.lowercased()
+        return !cancelWords.contains(where: t.contains) && confirmWords.contains(where: t.contains)
+    }
+
+    struct DialogButton {
+        let element: AXUIElement
+        let title: String
+        let dialog: String
+    }
+
+    /// Buttons inside dialogs in Desktop's windows. Chromium only builds the web
+    /// content's tree for assistive apps, so ask for it first (`AXManualAccessibility`).
+    static func dialogButtons(in pid: pid_t) -> [DialogButton] {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        var found: [DialogButton] = []
+        var visited = 0
+        func walk(_ element: AXUIElement, dialog: String?, depth: Int) {
+            visited += 1
+            guard depth < 60, visited < 40_000 else { return }
+            let role = string(element, kAXRoleAttribute) ?? ""
+            let subrole = string(element, kAXSubroleAttribute) ?? ""
+            var inDialog = dialog
+            if inDialog == nil, subrole == "AXApplicationDialog" || subrole == "AXApplicationAlertDialog"
+                || subrole == "AXDialog" || role == "AXSheet" {
+                inDialog = label(element).isEmpty ? subrole : label(element)
+            }
+            if let inDialog, role == kAXButtonRole as String {
+                found.append(DialogButton(element: element, title: label(element), dialog: inDialog))
+            }
+            for child in children(element) { walk(child, dialog: inDialog, depth: depth + 1) }
+        }
+        walk(app, dialog: nil, depth: 0)
+        return found
+    }
+
+    private static func string(_ element: AXUIElement, _ attribute: String) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
+        return value as? String
+    }
+
+    private static func label(_ element: AXUIElement) -> String {
+        [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]
+            .compactMap { string(element, $0) }.first { !$0.isEmpty } ?? ""
+    }
+
+    private static func children(_ element: AXUIElement) -> [AXUIElement] {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success
+        else { return [] }
+        return value as? [AXUIElement] ?? []
     }
 
     /// `activate()` from a background app is refused on newer macOS; opening the app

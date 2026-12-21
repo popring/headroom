@@ -272,6 +272,26 @@ if let flag = args.firstIndex(of: "--desktop-switch") {
     exit(outcome!.succeeded ? 0 : 1)
 }
 
+/// `--desktop-dialog`: list the buttons in any dialog Claude Desktop has open, and which
+/// one `--desktop-switch` would press. Started through `open`, like `--desktop-switch`.
+if args.contains("--desktop-dialog") {
+    _ = NSApplication.shared
+    guard DesktopSwitch.mayPostKeys else {
+        DesktopSwitch.requestPermission()
+        print("error: " + L("Headroom 还没被允许控制电脑（辅助功能）", "Headroom isn't allowed to control the computer (Accessibility)"))
+        exit(1)
+    }
+    guard let claude = NSRunningApplication.runningApplications(withBundleIdentifier: DesktopSwitch.bundleID).first else {
+        print(L("桌面端没开", "Claude Desktop isn't running")); exit(1)
+    }
+    let buttons = DesktopSwitch.dialogButtons(in: claude.processIdentifier)
+    if buttons.isEmpty { print(L("没有打开的对话框", "No dialog is open")) }
+    for b in buttons {
+        print("[\(b.dialog)] \(b.title)" + (DesktopSwitch.isConfirm(b.title) ? L("  ← 会点这个", "  ← would press") : ""))
+    }
+    exit(0)
+}
+
 /// `--dump-menu`: build the menu and print it as text, without showing anything to
 /// click. Pair with `HEADROOM_HOME` + `HEADROOM_DEMO=1` to check a setup offline.
 if args.contains("--dump-menu") {

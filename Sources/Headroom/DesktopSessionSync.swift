@@ -89,6 +89,20 @@ enum DesktopSessionSync {
         }
     }
 
+    /// One pass right now, waiting for it — before Headroom switches Desktop's team, so
+    /// the target already lists every session, not just those the last background pass
+    /// (up to a minute old) caught. On the same queue as `kick`, so the two never overlap.
+    /// Off the main thread only; does nothing with the toggle off.
+    @discardableResult
+    static func syncNow() -> Result<Report, Failure>? {
+        guard enabled, ClaudeClient.current == .desktop else { return nil }
+        let result = queue.sync { run(apply: true) }
+        DispatchQueue.main.async {
+            if case .failure(let failure) = result { lastFailure = failure.reason } else { lastFailure = nil }
+        }
+        return result
+    }
+
     // MARK: - One pass
 
     struct Report {
