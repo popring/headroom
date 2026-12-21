@@ -104,7 +104,7 @@ enum UsageReader {
 
     /// Prefer `limits[]` (includes breakdowns like weekly_scoped); fall back to
     /// five_hour / seven_day when absent.
-    private static func parseWindows(_ util: [String: Any]) -> [LimitWindow] {
+    static func parseWindows(_ util: [String: Any]) -> [LimitWindow] {
         if let limits = util["limits"] as? [[String: Any]], !limits.isEmpty {
             return limits.compactMap { item in
                 guard let kind = item["kind"] as? String else { return nil }
@@ -134,7 +134,7 @@ enum UsageReader {
         return fallback
     }
 
-    private static func parseExtra(_ util: [String: Any]) -> ExtraUsage? {
+    static func parseExtra(_ util: [String: Any]) -> ExtraUsage? {
         guard let extra = util["extra_usage"] as? [String: Any],
               extra["is_enabled"] as? Bool == true else { return nil }
         return ExtraUsage(

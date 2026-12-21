@@ -52,9 +52,18 @@ enum AccountSelection {
         // budget-aware pacing, and a dir copy would spend that same (small, per-account)
         // budget a second time — refresh only covers visible accounts.
         let fromSwap = stable.filter { $0.providerID == "claude-swap" }
-        return stable.filter { account in
+        let deduped = stable.filter { account in
             guard account.providerID == "claude-code" else { return true }
             return !fromSwap.contains { $0.sameOrg(as: account) }
+        }
+        // Desktop client: Desktop's own rows (its teams, read with its sign-in) stand in
+        // for the cswap / config-dir copy of the same team once they have numbers; until
+        // then the older copy stays, so a missing keychain grant doesn't blank the menu.
+        let fromDesktop = deduped.filter { $0.providerID == "claude-desktop" && $0.fetchedAt != nil }
+        guard !fromDesktop.isEmpty else { return deduped }
+        return deduped.filter { account in
+            guard account.providerID == "claude-swap" || account.providerID == "claude-code" else { return true }
+            return !fromDesktop.contains { $0.sameOrg(as: account) }
         }
     }
 

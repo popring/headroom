@@ -523,11 +523,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         if let warning { append((summary.isEmpty ? "" : " ") + warning, .systemOrange) }
         title.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: title.length))
 
-        // Only a row cswap stands behind does anything on click: switch the CLI to it, or
-        // (Desktop client) say where the team is switched.
+        // A click switches the chosen client to the row's team: a row cswap stands behind
+        // (CLI), or any row with a team uuid (Desktop).
         let slot = swapSlot(for: account)
+        let switchable = ClaudeClient.current == .desktop
+            ? account.providerID.hasPrefix("claude-") && account.orgUuid != nil
+            : slot != nil
         let header = NSMenuItem(title: title.string,
-                                action: slot == nil ? nil : #selector(accountClicked(_:)),
+                                action: switchable ? #selector(accountClicked(_:)) : nil,
                                 keyEquivalent: "")
         header.target = self
         header.representedObject = account.key
@@ -673,8 +676,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     /// the switch up from sequence.json / Desktop's config.json.
     @objc private func accountClicked(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String,
-              let account = accounts.first(where: { $0.key == key }),
-              let slot = swapSlot(for: account) else { return }
+              let account = accounts.first(where: { $0.key == key }) else { return }
         if ClaudeClient.current == .desktop {
             if account.key == inUseAccount?.key {
                 showAlert(.informational, L("已经在这个 team", "Already on This Team"),
@@ -738,6 +740,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             }
             return
         }
+        guard let slot = swapSlot(for: account) else { return }
         guard !slot.isLiveSwapSlot else {
             showAlert(.informational, L("已经在用这个号", "Already on This Account"),
                       L("Claude Code CLI 现在就在 \(slot.displayName)（cswap 槽位 \(slot.localID)），不用切",

@@ -42,6 +42,7 @@ enum RefreshResult {
 /// All sources. Adding a new one only touches this.
 enum ProviderRegistry {
     private static let registered: [UsageProvider] = [
+        ClaudeDesktopProvider(),
         ClaudeCodeProvider(),
         ClaudeSwapProvider(),
         CodexProvider(),
